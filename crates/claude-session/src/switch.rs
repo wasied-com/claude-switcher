@@ -312,13 +312,11 @@ impl Switcher {
         loop {
             let running = self.running();
             let uuid = self.vault.profile().try_current_account().ok().flatten();
-            let scan = journal::scan_account(self.vault.profile(), since, Some(target));
+            let scan = journal::scan(self.vault.profile(), since);
             if scan.auth_failure {
                 return Err(VerifyOutcome::Dead);
             }
-            // Recent app versions may not write lastKnownAccountUuid at once: the journal naming the target stands for it.
-            let account_ok = uuid == Some(target) || (uuid.is_none() && scan.account_mentioned);
-            if running && account_ok && scan.logged_in {
+            if running && uuid == Some(target) && scan.logged_in {
                 return Ok(());
             }
             if start.elapsed() >= opts.verify_timeout {

@@ -537,13 +537,13 @@ impl Switcher {
         loop {
             let running = self.running();
             let uuid = self.vault().profile().try_current_account().ok().flatten();
-            let scan = journal::scan_account(self.vault().profile(), since, Some(target));
-            let account_ok = uuid == Some(target) || (uuid.is_none() && scan.account_mentioned);
-            if running && account_ok && scan.logged_in {
+            // The uuid was written before the copy (see the save step): the relaunch must show it.
+            let scan = journal::scan(self.vault().profile(), since);
+            if running && uuid == Some(target) && scan.logged_in {
                 return true;
             }
             if (scan.signed_out && start.elapsed() >= Duration::from_secs(20))
-                || (running && uuid.is_none() && !scan.account_mentioned && start.elapsed() >= Duration::from_secs(20))
+                || (running && uuid.is_none())
             {
                 return false;
             }
