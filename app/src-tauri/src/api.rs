@@ -190,7 +190,6 @@ impl Api {
         let Some(url) = self.url("/v1/login-requests") else {
             return Ok(LoginRequest {
                 request_id: "demo".into(),
-                since: None,
             });
         };
         let res = self
