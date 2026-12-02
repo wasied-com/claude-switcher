@@ -1,4 +1,5 @@
-/* Verbatim copy of the <style> block of the validated mockup (design/mockup.html, 2026-12-02 04:00).
+/* Verbatim copy of the <style> block of the validated mockup (design/mockup.html, 2026-12-02 04:00; stopped
+   subscriptions, beak and growing card added 2026-12-02 16:30).
    It is the visual contract: do not edit here, adapt in app.css. The parity bench (tools/parity) checks the result. */
 /* Design tokens. Light on :root, dark through data-theme (scoped, so both themes live on one page). */
 :root, [data-theme="light"] {
@@ -32,6 +33,7 @@
   --notif-mac: rgba(246, 246, 248, .92);
   --notif-win: #FBFBFB;
   --ctrl-h: 32px;
+  --ring: rgba(0, 0, 0, .10);
   color-scheme: light;
 }
 [data-theme="dark"] {
@@ -64,6 +66,7 @@
   --taskbar-line: rgba(255, 255, 255, .07);
   --notif-mac: rgba(40, 40, 44, .92);
   --notif-win: #2B2B2D;
+  --ring: rgba(255, 255, 255, .10);
   color-scheme: dark;
 }
 
@@ -86,7 +89,7 @@ input { font: inherit; }
 
 /* ---------- Popover ---------- */
 .pop {
-  width: 360px; height: 420px;
+  width: 360px; min-height: 420px;
   background: var(--surface); color: var(--text);
   border-radius: 12px; box-shadow: var(--shadow);
   display: flex; flex-direction: column; overflow: hidden;
@@ -142,6 +145,18 @@ input { font: inherit; }
 .dim .av { opacity: .45; }
 .dim .email { color: var(--text-2); }
 .dim { pointer-events: none; }
+/* Subscription stopped (2026-12-02): listed last, greyed, not clickable. */
+.row.off { pointer-events: none; cursor: default; }
+.row.off .av { opacity: .45; }
+.row.off .email { color: var(--text-2); }
+.row.off .l2 { color: var(--text-3); }
+
+/* Beak (macOS, 2026-12-02): the popover points at its menu bar icon; the card grows from its tip. */
+.stage { position: relative; }
+.beak { display: none; position: absolute; top: 19px; left: calc(28px + var(--beak-x, 180px) - 10px); }
+[data-os="mac"] .beak { display: block; }
+.beak-fill { fill: var(--surface); }
+.beak-line { fill: none; stroke: var(--ring); stroke-width: .5; }
 .spin { width: 18px; height: 18px; animation: spin .8s linear infinite; color: var(--text-2); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .ok {

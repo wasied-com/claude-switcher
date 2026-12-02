@@ -39,5 +39,5 @@ node tools/parity/run.mjs --app src-tauri/target/release/claude-switcher --refer
   --fixture src/demo-fixture.json --out ../out/parity
 ```
 
-On Windows the binary is `src-tauri\target\release\claude-switcher.exe` and the screen must hold the 840x952 physical
+On Windows the binary is `src-tauri\target\release\claude-switcher.exe` and the screen must hold the 840x1020 physical
 pixel window (1920x1080 or larger).

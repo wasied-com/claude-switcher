@@ -40,6 +40,7 @@
   --notif-mac: rgba(246, 246, 248, .92);
   --notif-win: #FBFBFB;
   --ctrl-h: 32px;
+  --ring: rgba(0, 0, 0, .10);
   color-scheme: light;
 }
 [data-theme="dark"] {
@@ -72,6 +73,7 @@
   --taskbar-line: rgba(255, 255, 255, .07);
   --notif-mac: rgba(40, 40, 44, .92);
   --notif-win: #2B2B2D;
+  --ring: rgba(255, 255, 255, .10);
   color-scheme: dark;
 }
 
@@ -94,7 +96,7 @@ input { font: inherit; }
 
 /* ---------- Popover ---------- */
 .pop {
-  width: 360px; height: 420px;
+  width: 360px; min-height: 420px;
   background: var(--surface); color: var(--text);
   border-radius: 12px; box-shadow: var(--shadow);
   display: flex; flex-direction: column; overflow: hidden;
@@ -150,6 +152,18 @@ input { font: inherit; }
 .dim .av { opacity: .45; }
 .dim .email { color: var(--text-2); }
 .dim { pointer-events: none; }
+/* Subscription stopped (2026-12-02): listed last, greyed, not clickable. */
+.row.off { pointer-events: none; cursor: default; }
+.row.off .av { opacity: .45; }
+.row.off .email { color: var(--text-2); }
+.row.off .l2 { color: var(--text-3); }
+
+/* Beak (macOS, 2026-12-02): the popover points at its menu bar icon; the card grows from its tip. */
+.stage { position: relative; }
+.beak { display: none; position: absolute; top: 19px; left: calc(28px + var(--beak-x, 180px) - 10px); }
+[data-os="mac"] .beak { display: block; }
+.beak-fill { fill: var(--surface); }
+.beak-line { fill: none; stroke: var(--ring); stroke-width: .5; }
 .spin { width: 18px; height: 18px; animation: spin .8s linear infinite; color: var(--text-2); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .ok {
@@ -247,11 +261,14 @@ input { font: inherit; }
 <script>
 // Real measurement, 2026-12-02 03:10 Europe/Brussels.
 const NOW = new Date(2026, 11, 2, 3, 10);
+// Platform of the page: the macOS popover has a beak pointing at its menu bar icon, the Windows one has none.
+document.documentElement.dataset.os = /Mac/.test(navigator.userAgent) ? "mac" : "win";
 const ACCOUNTS = [
   { id: "studio",   local: "studio",   domain: "@example.com",  initial: "S", hue: 18,  used: 100, reset: new Date(2026, 11, 2, 16, 0) },
   { id: "bureau",   local: "bureau",   domain: "@example.com",  initial: "B", hue: 222, used: 19,  reset: new Date(2026, 11, 9, 0, 0) },
   { id: "atelier",  local: "atelier",  domain: "@example.com",  initial: "A", hue: 272, used: 100, reset: new Date(2026, 11, 5, 3, 0) },
-  { id: "notes",    local: "notes",    domain: "@example.com",  initial: "N", hue: 190, used: 100, reset: new Date(2026, 11, 7, 0, 0) },
+  // Subscription stopped (2026-12-02): listed last, greyed, never suggested, whatever its usage.
+  { id: "notes",    local: "notes",    domain: "@example.com",  initial: "N", hue: 190, used: 87,  reset: new Date(2026, 11, 7, 0, 0), stopped: true },
   { id: "archives", local: "archives", domain: "@example.com",  initial: "A", hue: 332, used: 100, reset: new Date(2026, 11, 3, 18, 0) },
   { id: "dev",      local: "dev",      domain: "@example.com",  initial: "D", hue: 42,  used: 100, reset: new Date(2026, 11, 3, 16, 0) },
 ];
@@ -274,11 +291,16 @@ function abs(to) {
 }
 function sorted() {
   const byReset = (a, b) => a.reset - b.reset;
+  const usable = ACCOUNTS.filter(a => !a.stopped);
   return {
-    free: ACCOUNTS.filter(a => a.used < 100).sort(byReset),
-    full: ACCOUNTS.filter(a => a.used >= 100).sort(byReset),
+    free: usable.filter(a => a.used < 100).sort(byReset),
+    full: usable.filter(a => a.used >= 100).sort(byReset),
+    stopped: ACCOUNTS.filter(a => a.stopped).sort((a, b) => a.local.localeCompare(b.local)),
   };
 }
+// Beak of the macOS popover (shown through [data-os="mac"]).
+const BEAK = `<svg class="beak" width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
+<path class="beak-fill" d="M0 9C4.6 9 6.9 .5 10 .5S15.4 9 20 9V10H0Z"/><path class="beak-line" d="M0 9C4.6 9 6.9 .5 10 .5S15.4 9 20 9"/></svg>`;
 
 const ICON = {
   more: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>`,
@@ -334,6 +356,7 @@ function rowHTML(a, s) {
     l2 = `<span>Claude ne s’est pas rouvert</span>`;
     right = `<span class="btn" data-retry>Réessayer</span>`;
   }
+  if (a.stopped) { l2 = "Abonnement arrêté"; right = ""; cls += " off"; }
   if (isActive) cls += " active";
   if (dim) cls += " dim";
   return `<button class="${cls}" data-id="${a.id}">
@@ -349,11 +372,12 @@ function popHTML(s) {
       <form data-unlock><input class="field" type="password" placeholder="Mot de passe" value="${s.typed ? "••••••••••" : ""}">
       <button class="btn primary" type="submit">Déverrouiller</button></form></div>`;
   }
-  const { free, full } = sorted();
+  const { free, full, stopped } = sorted();
   return `<div class="head"><h1>Comptes Claude</h1><button class="icon-btn" aria-label="Menu">${ICON.more}</button></div>
     <div class="list">
       ${free.length ? `<div class="sec">${free.length > 1 ? "Libres" : "Libre"}</div>${free.map(a => rowHTML(a, s)).join("")}` : ""}
       ${full.length ? `<div class="sec">Quota atteint</div>${full.map(a => rowHTML(a, s)).join("")}` : ""}
+      ${stopped.length ? `<div class="sec">Abonnement arrêté</div>${stopped.map(a => rowHTML(a, s)).join("")}` : ""}
     </div>`;
 }
 
@@ -379,7 +403,7 @@ document.addEventListener("click", e => {
   const s = pop._s;
   if (e.target.closest("[data-retry]")) { play(pop, s.target); return; }
   const row = e.target.closest(".row");
-  if (row && s.state === "list" && row.dataset.id !== s.active) play(pop, row.dataset.id);
+  if (row && !row.classList.contains("off") && s.state === "list" && row.dataset.id !== s.active) play(pop, row.dataset.id);
 });
 document.addEventListener("submit", e => {
   const pop = e.target.closest(".pop");
@@ -440,7 +464,7 @@ function notifScreens(theme) {
 for (const theme of ["light", "dark"]) {
   const band = document.getElementById(theme);
   band.innerHTML = SCREENS.map(([name], i) =>
-      `<div class="stage" data-shot="${theme}-${name}"><div class="pop" data-i="${i}"></div></div>${i === 2 ? '<div class="break"></div>' : ""}`).join("")
+      `<div class="stage" data-shot="${theme}-${name}"><div class="pop" data-i="${i}"></div>${BEAK}</div>${i === 2 ? '<div class="break"></div>' : ""}`).join("")
     + `<div class="break"></div>` + trayScreens(theme)
     + `<div class="break"></div>` + notifScreens(theme);
   band.querySelectorAll(".pop").forEach(el => mount(el, { ...SCREENS[el.dataset.i][1] }));

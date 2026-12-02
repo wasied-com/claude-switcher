@@ -3,8 +3,12 @@
 // Three modes: live (driven by the Rust core), demo (`?demo=<state>`, fixed data, plays the switch like the mockup)
 // and parity (`?parity`, renders every state of the mockup one after the other and asks the core to capture them).
 import {
-  applyTheme, fontsReady, freezeAnimations, invoke, listen, notifHTML, pinAnimations, popHTML, setHTML, settled, tauri, toView,
+  BEAK, applyTheme, fontsReady, freezeAnimations, invoke, isMac, listen, notifHTML, pinAnimations, popHTML, setHTML, settled, tauri,
+  toView,
 } from "./common.js";
+
+/** @type {any} */
+const W = window;
 
 const params = new URLSearchParams(location.search);
 const pop = /** @type {HTMLElement} */ (document.getElementById("pop"));
@@ -50,6 +54,7 @@ async function demo(/** @type {string} */ name) {
   state = screenOf(name).make(fx.scenario);
   applyTheme(params.get("theme"));
   render();
+  if (tauri) fontsReady().then(() => invoke("popover_ready", { height: Math.round(pop.getBoundingClientRect().height) }));
   document.addEventListener("click", e => {
     const t = /** @type {HTMLElement} */ (e.target);
     if (t.closest("[data-retry]")) return play(state.target ?? "");
@@ -89,7 +94,7 @@ async function parity() {
   for (const theme of ["light", "dark"]) {
     applyTheme(theme);
     stage.className = "stage";
-    setHTML(stage, `<div class="pop" id="pop"></div>`);
+    setHTML(stage, `<div class="pop" id="pop"></div>${BEAK}`);
     const card = /** @type {HTMLElement} */ (stage.firstElementChild);
     for (const { shot, make } of Object.values(SCREENS)) {
       state = make(fx.scenario);
@@ -128,7 +133,41 @@ function fromSnap(snap) {
   return { state: kind, active: snap.active, target: op.target, left: op.left, progress: op.progress, message: op.message };
 }
 
+/** Wall clock of now (ms since the Unix epoch): the core puts the page's steps on the timeline of the click. */
+const wall = () => performance.timeOrigin + performance.now();
+
+/**
+ * How the opening is played, as the core places the window: `beak` centre of the beak from the card's left edge (macOS
+ * under the menu bar icon, else null), `down` opens from a bar at the top (else up from a taskbar).
+ * @typedef {{beak: number|null, down: boolean, mac: boolean}} Placement
+ */
+
+/** @param {Placement|null|undefined} p */
+function applyPlacement(p) {
+  const root = document.documentElement;
+  const stage = /** @type {HTMLElement} */ (pop.parentElement);
+  const beak = p?.beak ?? null;
+  root.dataset.os = p?.mac ?? isMac ? "mac" : "win";
+  root.classList.toggle("nobeak", beak === null);
+  root.classList.toggle("up", p ? !p.down : !isMac);
+  if (beak !== null) stage.style.setProperty("--beak-x", `${beak}px`);
+  // The opening grows from the tip of the beak, else from the edge next to the bar.
+  stage.style.setProperty("--origin", beak !== null ? `${28 + beak}px 19.5px` : p && !p.down ? "50% 100%" : "50% 28px");
+}
+
+/** Plays the opening once the window is on screen (the page was drawn before it showed: no first frame to wait for). */
+function playOpen(/** @type {Placement|null|undefined} */ p) {
+  const root = document.documentElement;
+  applyPlacement(p);
+  root.classList.remove("open", "closing");
+  void pop.offsetWidth;
+  requestAnimationFrame(() => root.classList.add("open"));
+}
+
 async function live() {
+  const marks = /** @type {[string, number][]} */ ([["script", wall()]]);
+  const root = document.documentElement;
+  root.classList.add("live");
   applyTheme(null);
   /** @param {Snap} snap */
   const apply = snap => {
@@ -138,8 +177,9 @@ async function live() {
     state = next;
     render();
   };
-  apply(await invoke("snapshot"));
-  await listen("state", e => apply(e.payload));
+  // First render from the state the core put in the page (no round trip on the way to the screen).
+  apply(W.__SWITCHER_SNAPSHOT__ ?? await invoke("snapshot"));
+  marks.push(["rendered", wall()]);
 
   document.addEventListener("click", e => {
     const t = /** @type {HTMLElement} */ (e.target);
@@ -147,7 +187,7 @@ async function live() {
     if (t.closest("[data-menu]")) { invoke("open_menu"); return; }
     if (!t.closest(".pop")) { invoke("hide_popover"); return; }
     const row = /** @type {HTMLElement|null} */ (t.closest(".row"));
-    if (!row || row.classList.contains("dim") || row.classList.contains("active")) return;
+    if (!row || row.classList.contains("dim") || row.classList.contains("off") || row.classList.contains("active")) return;
     if (state.state === "list" || state.state === "error") invoke("switch_account", { id: row.dataset.id });
   });
   document.addEventListener("submit", async e => {
@@ -182,8 +222,26 @@ async function live() {
   // The relative delays move on while the popover is open.
   setInterval(() => { if (document.visibilityState === "visible" && state.state === "list") render(); }, 30_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.state === "list") render(); });
+
   await fontsReady();
-  invoke("popover_ready");
+  marks.push(["fonts", wall()]);
+  const height = () => Math.round(pop.getBoundingClientRect().height);
+  let sent = height();
+  const placement = await invoke("popover_ready", { height: sent, marks });
+  // Nothing back: the page was built ahead of a click and waits hidden; `popover-open` plays it.
+  if (placement) playOpen(placement);
+
+  // Everything else comes after the window is on screen.
+  listen("state", e => apply(e.payload)).then(() => invoke("snapshot")).then(apply, () => {});
+  listen("popover-open", e => { if (state.state === "list") render(); playOpen(e.payload); });
+  listen("popover-close", () => { root.classList.remove("open"); root.classList.add("closing"); });
+  // The card grows or shrinks with the list: the window follows.
+  new ResizeObserver(() => {
+    const h = height();
+    if (h === sent) return;
+    sent = h;
+    invoke("popover_resize", { height: h }).then(p => p && applyPlacement(p), () => {});
+  }).observe(pop);
 }
 
 if (params.has("parity")) parity();

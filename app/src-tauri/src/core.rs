@@ -265,6 +265,7 @@ pub enum Refused {
     Locked,
     AlreadyActive,
     UnknownAccount,
+    Stopped,
 }
 
 impl Refused {
@@ -274,6 +275,7 @@ impl Refused {
             Refused::Locked => "the app is locked (no device token)",
             Refused::AlreadyActive => "this account is already the active one",
             Refused::UnknownAccount => "this account is not in the list of the backend",
+            Refused::Stopped => "the subscription of this account has stopped",
         }
     }
 }
@@ -295,6 +297,9 @@ fn begin_switch(app: &AppHandle, id: &str) -> Result<Account, Refused> {
         let Some(target) = m.accounts.iter().find(|a| a.id == id).cloned() else {
             return Err(Refused::UnknownAccount);
         };
+        if target.is_stopped() {
+            return Err(Refused::Stopped);
+        }
         m.op = if st.engine.has_session(id) {
             Op::Switching { target: id.to_owned() }
         } else {

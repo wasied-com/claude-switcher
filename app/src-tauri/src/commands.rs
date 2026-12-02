@@ -37,9 +37,17 @@ pub fn hide_popover(app: AppHandle) {
     ui::hide_popover(&app);
 }
 
+/// The popover page has drawn: `height` of its card (points), `marks` its own steps (wall clock, ms). Returns how
+/// to play the opening (beak, direction), or nothing when the window is gone.
 #[tauri::command]
-pub fn popover_ready(app: AppHandle) {
-    ui::popover_ready(&app);
+pub fn popover_ready(app: AppHandle, height: Option<f64>, marks: Option<Vec<(String, f64)>>) -> Option<ui::Placement> {
+    ui::popover_ready(&app, height, marks.unwrap_or_default())
+}
+
+/// The card of the open popover changed height.
+#[tauri::command]
+pub fn popover_resize(app: AppHandle, height: f64) -> Option<ui::Placement> {
+    ui::popover_resize(&app, height)
 }
 
 /// The "…" menu of the popover: refresh, start with the session, quit.

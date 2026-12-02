@@ -24,6 +24,10 @@ pub struct Account {
     pub fetched_at: Option<String>,
     #[serde(default)]
     pub stale: bool,
+    /// Claude subscription of the account, as Anthropic reports it ("active", "canceled", ...), "unknown" when the
+    /// publisher could not read it. Missing (older backend) = unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_status: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -47,7 +51,20 @@ impl Account {
     pub fn is_full(&self) -> bool {
         self.pct() >= 100
     }
+
+    /// The subscription of this account has stopped (canceled, unpaid, ...): it cannot be used, it is never suggested
+    /// and the popover lists it apart. An unknown status (the publisher could not read it) keeps the account usable:
+    /// a failure must never take an account away.
+    pub fn is_stopped(&self) -> bool {
+        self.subscription_status
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !USABLE.iter().any(|u| s.eq_ignore_ascii_case(u)))
+    }
 }
+
+/// Subscription statuses with which an account can be used ("unknown": not read, kept usable).
+pub const USABLE: [&str; 4] = ["active", "trialing", "past_due", "unknown"];
 
 /// Initial of an account for the tray icon: the first letter of the address, upper case, exactly as the validated
 /// mockup draws it (spam and support both give "S", told apart by their colour). The backend's `initials` field is
@@ -65,7 +82,7 @@ pub fn tray_initials(accounts: &[Account], id: &str) -> String {
 pub fn best_free<'a>(accounts: &'a [Account], except: &str) -> Option<&'a Account> {
     accounts
         .iter()
-        .filter(|a| a.id != except && !a.is_full())
+        .filter(|a| a.id != except && !a.is_full() && !a.is_stopped())
         .min_by(|a, b| a.weekly_pct.total_cmp(&b.weekly_pct))
 }
 
@@ -109,6 +126,7 @@ mod tests {
             weekly_resets_at: "2026-12-09T00:00:00Z".into(),
             fetched_at: None,
             stale: false,
+            subscription_status: None,
         }
     }
 
@@ -154,6 +172,40 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_subscription_is_never_suggested_even_when_least_used() {
+        let mut a = sample();
+        a.push(account("7", "spare", 3.0));
+        a[6].subscription_status = Some("canceled".into());
+        let notice = full_notice(&a, "3").unwrap();
+        assert_eq!(notice.free_local, "contact", "the canceled account (3 %) is skipped");
+        // Only a stopped account free: no notice at all.
+        let mut b: Vec<Account> = a.iter().filter(|x| x.is_full() || x.id == "7").cloned().collect();
+        b[0].subscription_status = Some("active".into());
+        assert_eq!(full_notice(&b, "1"), None);
+    }
+
+    #[test]
+    fn only_a_known_stopped_status_stops_an_account() {
+        let mut x = account("1", "a", 10.0);
+        for (status, stopped) in [
+            (None, false),
+            (Some(""), false),
+            (Some("unknown"), false),
+            (Some("active"), false),
+            (Some("Active"), false),
+            (Some("trialing"), false),
+            (Some("past_due"), false),
+            (Some("canceled"), true),
+            (Some("unpaid"), true),
+            (Some("incomplete_expired"), true),
+            (Some("paused"), true),
+        ] {
+            x.subscription_status = status.map(str::to_owned);
+            assert_eq!(x.is_stopped(), stopped, "{status:?}");
+        }
+    }
+
+    #[test]
     fn the_contract_parses_with_unknown_and_missing_fields() {
         let json = r##"{"generated_at":"2026-12-02T03:10:00Z","accounts":[{"id":"u1","email":"a@example.com",
             "label":"A","initials":"A","color":"#5b5bd6","weekly_pct":99.6,"weekly_resets_at":"2026-12-09T00:00:00Z",
@@ -161,5 +213,10 @@ mod tests {
         let parsed: AccountsResponse = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.accounts.len(), 1);
         assert!(parsed.accounts[0].is_full(), "99.6 rounds to 100");
+        assert!(!parsed.accounts[0].is_stopped(), "no status: usable");
+        let json = r#"{"accounts":[{"id":"u2","email":"b@example.com","weekly_pct":3,"weekly_resets_at":"2026-12-09T00:00:00Z",
+            "subscription_status":"canceled"}]}"#;
+        let parsed: AccountsResponse = serde_json::from_str(json).unwrap();
+        assert!(parsed.accounts[0].is_stopped());
     }
 }

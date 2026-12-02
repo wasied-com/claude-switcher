@@ -314,6 +314,7 @@ fn execute(app: &AppHandle, command: &Command, note: &dyn Fn(&str)) -> Result<Va
                 "op": op,
                 "accounts": snap.accounts.iter().map(|a| json!({
                     "id": a.id, "email": a.email, "weekly_pct": a.weekly_pct, "stale": a.stale,
+                    "subscription_status": a.subscription_status, "stopped": a.is_stopped(),
                     "has_session": st.engine.has_session(&a.id),
                 })).collect::<Vec<_>>(),
                 "saved_sessions": st.engine.saved_sessions(),

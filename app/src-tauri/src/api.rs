@@ -250,6 +250,11 @@ mod tests {
     fn the_demo_fixture_parses() {
         let fx = demo_fixture();
         assert_eq!(fx.accounts.len(), 6);
+        assert_eq!(
+            fx.accounts.iter().filter(|a| a.is_stopped()).count(),
+            1,
+            "the fixture shows one stopped subscription"
+        );
         assert!(fx.accounts.iter().any(|a| a.id == fx.scenario.active));
         assert!(fx.accounts.iter().any(|a| a.id == fx.scenario.target));
     }

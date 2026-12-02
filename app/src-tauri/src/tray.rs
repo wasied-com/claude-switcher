@@ -108,16 +108,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("Comptes Claude")
         .show_menu_on_left_click(false)
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
-            } = event
-            {
-                ui::toggle_popover(tray.app_handle(), Some(rect));
-            }
+            } => ui::toggle_popover(tray.app_handle(), Some(rect)),
+            TrayIconEvent::Enter { .. } => ui::prewarm(tray.app_handle()),
+            _ => {}
         })
         .build(app)
 }
@@ -133,6 +132,26 @@ pub fn update(app: &AppHandle, snap: &Snapshot) {
         None => "Comptes Claude".to_owned(),
     };
     let _ = tray.set_tooltip(Some(tip));
+}
+
+/// macOS: the icon stays highlighted while the popover is open, as a status item with its menu or popover. The
+/// status item un-highlights itself on the mouse-up of the click, before the click reaches the app, so this runs
+/// after it. Windows has no such state.
+pub fn set_highlighted(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.with_inner_tray_icon(move |inner| {
+            let Some(item) = inner.ns_status_item() else { return };
+            let Some(mtm) = objc2::MainThreadMarker::new() else {
+                return;
+            };
+            if let Some(button) = item.button(mtm) {
+                button.highlight(on);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, on);
 }
 
 /// Position of the icon on screen, when the system gives it.

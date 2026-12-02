@@ -16,7 +16,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// Size of the parity window, in CSS pixels: wide and high enough for every mockup shot (the Windows notification is
 /// the widest, the popover the highest). The shots are cropped from its top left corner.
-pub const PARITY_SIZE: (f64, f64) = (420.0, 476.0);
+pub const PARITY_SIZE: (f64, f64) = (420.0, 510.0);
 
 /// Makes the webview render at a device scale factor of 2.
 pub fn prepare<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {

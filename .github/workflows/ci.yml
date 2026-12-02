@@ -59,7 +59,7 @@ jobs:
             crates/claude-session -> target
             app/src-tauri -> target
 
-      - name: Wider screen (Windows runner starts at 1024x768, the parity window is 840x952 physical pixels)
+      - name: Wider screen (Windows runner starts at 1024x768, the parity window is 840x1020 physical pixels)
         if: runner.os == 'Windows'
         shell: pwsh
         continue-on-error: true
@@ -113,6 +113,11 @@ jobs:
         id: parity
         working-directory: app
         run: node tools/parity/run.mjs --app src-tauri/target/release/${{ matrix.exe }} --reference ../out/reference --fixture src/demo-fixture.json --out ../out/parity
+
+      - name: Cold opening of the popover (5 openings, webview freed before each)
+        if: ${{ !cancelled() }}
+        working-directory: app
+        run: node tools/measure/popover.mjs --app src-tauri/target/release/${{ matrix.exe }} --out ../out/popover-bench.json --max-ms 2500 --median-ms 1200
 
       - name: Idle CPU and memory (2 min)
         if: ${{ !cancelled() }}

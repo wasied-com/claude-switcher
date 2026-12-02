@@ -47,3 +47,25 @@ body.welcome-body { justify-content: center; color: var(--text); }
 }
 .welcome kbd { font: inherit; font-weight: 600; font-variant-numeric: tabular-nums; }
 .welcome .btn.primary { height: 36px; }
+
+/* ---------- Opening and closing of the popover (live only; demo and parity show the card at rest) ----------
+   The page is drawn and composited before the window shows (its content waits at opacity 0 on its own layer), then
+   it grows from the tip of the beak (macOS) or slides up from the taskbar (Windows); closing is the reverse, shorter.
+   Nothing runs once it has played: no animation is left running behind a hidden window. */
+html.nobeak .beak { display: none; }
+html.live .stage { opacity: 0; will-change: transform, opacity; transform-origin: var(--origin, 50% 28px); }
+html.live.open .stage { opacity: 1; animation: pop-in 190ms cubic-bezier(.25, 1.25, .5, 1) both; }
+html.live.closing .stage { opacity: 0; animation: pop-out 120ms cubic-bezier(.5, 0, .9, .6) both; }
+html.live.up.open .stage { animation: slide-in 200ms cubic-bezier(.1, .9, .2, 1) both; }
+html.live.up.closing .stage { animation: slide-out 120ms cubic-bezier(.5, 0, .9, .6) both; }
+@keyframes pop-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(.97); } }
+@keyframes slide-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes slide-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px); } }
+/* "Reduce motion" of the system: a short fade, nothing moves. */
+@media (prefers-reduced-motion: reduce) {
+  html.live.open .stage, html.live.up.open .stage { animation: fade-in 100ms linear both; }
+  html.live.closing .stage, html.live.up.closing .stage { animation: fade-out 80ms linear both; }
+}
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }

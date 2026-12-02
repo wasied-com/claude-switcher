@@ -1,15 +1,24 @@
 //! The windows: popover (under the tray icon), notification, welcome, and the parity window.
 //!
 //! The popover and the notification are transparent windows whose page draws the card and its shadow exactly as the
-//! mockup does (a 28-point margin around the card holds the shadow). The popover's webview is destroyed one minute
-//! after it is hidden, so that the app costs almost nothing at rest; it is rebuilt on the next click.
+//! mockup does (a 28-point margin around the card holds the shadow, and on macOS the beak that points at the icon).
+//! The popover's webview is destroyed one minute after it is hidden, so that the app costs almost nothing at rest; it
+//! is rebuilt on the next click. Rebuilding is on the critical path of a click, so it carries nothing but the page:
+//! the page gets the last known state in its initialisation script (no round trip before the first render), the
+//! refresh from the backend runs beside it, and the window is shown as soon as the page has drawn.
+//!
+//! Opening and closing are animated by the page (`popover-open` / `popover-close` events): it grows from the beak on
+//! macOS, slides up from the taskbar on Windows. Each opening is traced (`popover-trace.json` in the data directory):
+//! the delay from the click to the visible window, step by step.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, Position, Rect, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Rect, Size, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
 };
 
 use crate::core::{self, Mode};
@@ -21,11 +30,17 @@ pub const TOAST: &str = "toast";
 pub const WELCOME: &str = "welcome";
 pub const PARITY: &str = "parity";
 
-/// The mockup card (360 x 420) plus its 28-point shadow margin on each side.
-const POPOVER_SIZE: (f64, f64) = (416.0, 476.0);
+/// The mockup card (360 wide, 420 high at least: it grows with the list) plus its 28-point margin on each side.
+const CARD_W: f64 = 360.0;
+const CARD_MIN_H: f64 = 420.0;
 const MARGIN: f64 = 28.0;
 /// Space between the icon (or the bar) and the card.
 const GAP: f64 = 4.0;
+/// macOS: space between the bottom of the icon and the card when the beak is drawn (the beak, 7.5 points high,
+/// fills it: its tip sits 1.5 point under the menu bar).
+const BEAK_GAP: f64 = 9.0;
+/// The beak's centre stays this far from the card's corners (radius 12 + half the beak 10 + a margin).
+const BEAK_INSET: f64 = 24.0;
 /// Space kept between a card and the edges of the screen.
 const EDGE: f64 = 8.0;
 /// Notification windows: the mockup cards (macOS 360 x 62, Windows 364 x 148) plus the margin.
@@ -35,16 +50,40 @@ const TOAST_WIN: (f64, f64) = (420.0, 204.0);
 const FREE_AFTER: Duration = Duration::from_secs(60);
 /// A click on the icon right after the popover closed itself (it lost the focus to that click) must not reopen it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
+/// A page built when the pointer entered the icon is freed after this long without a click.
+const PREWARM_FREE: Duration = Duration::from_secs(20);
+/// The page plays its closing animation (120 ms) before the window is hidden.
+const CLOSE_ANIMATION: Duration = Duration::from_millis(130);
+
+/// One opening of the popover, step by step (milliseconds since the click), written to `popover-trace.json`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Trace {
+    /// The webview was built for this opening (it had been freed, or never built).
+    pub cold: bool,
+    /// Wall clock of the click, in milliseconds since the Unix epoch (the page's marks are converted with it).
+    pub at_ms: f64,
+    pub steps: Vec<(String, f64)>,
+}
 
 #[derive(Default)]
 pub struct Popover {
     /// Where the tray icon was at the last click.
     anchor: Mutex<Option<Rect>>,
     hidden_at: Mutex<Option<Instant>>,
-    /// Bumped at each opening: a pending "free the webview" of an older hide is dropped.
+    /// Bumped at each opening and closing: a pending hide or "free the webview" of an older state is dropped.
     generation: AtomicU64,
     /// The page has loaded and drawn (it calls `popover_ready`).
     ready: AtomicBool,
+    /// Open as the person sees it (the window stays visible for the closing animation).
+    open: AtomicBool,
+    /// An opening waits for the page to draw (a page built ahead, on the pointer entering the icon, waits hidden).
+    want: AtomicBool,
+    /// Height of the card as the page last reported it (it grows with the list).
+    card_h: Mutex<Option<f64>>,
+    /// The opening being traced: its click and its steps.
+    trace: Mutex<Option<(Instant, Trace)>>,
+    /// The last finished trace.
+    last: Mutex<Option<Trace>>,
 }
 
 fn popover_ctl(app: &AppHandle) -> tauri::State<'_, Popover> {
@@ -53,6 +92,46 @@ fn popover_ctl(app: &AppHandle) -> tauri::State<'_, Popover> {
 
 fn mode(app: &AppHandle) -> Mode {
     core::state(app).mode.clone()
+}
+
+fn epoch_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+/// Starts the trace of an opening (the click).
+fn trace_begin(app: &AppHandle, cold: bool) {
+    let t = Trace {
+        cold,
+        at_ms: epoch_ms(),
+        steps: vec![("click".into(), 0.0)],
+    };
+    *popover_ctl(app).trace.lock().expect("trace lock") = Some((Instant::now(), t));
+}
+
+/// Adds a step to the opening being traced.
+fn trace_step(app: &AppHandle, name: &str) {
+    if let Some((t0, t)) = popover_ctl(app).trace.lock().expect("trace lock").as_mut() {
+        t.steps.push((name.to_owned(), t0.elapsed().as_secs_f64() * 1000.0));
+    }
+}
+
+/// Ends the trace (the window is on screen): written next to the other files of the app, one small file.
+fn trace_end(app: &AppHandle) {
+    let done = popover_ctl(app).trace.lock().expect("trace lock").take();
+    let Some((t0, mut t)) = done else { return };
+    t.steps.push(("shown".into(), t0.elapsed().as_secs_f64() * 1000.0));
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(text) = serde_json::to_string_pretty(&t) {
+            let _ = std::fs::write(dir.join("popover-trace.json"), text);
+        }
+    }
+    if let Ok(mut last) = popover_ctl(app).last.lock() {
+        *last = Some(t);
+    }
 }
 
 /// Physical rectangle of a `Rect` (the tray icon), with the scale of its screen.
@@ -87,36 +166,79 @@ fn screen_at(app: &AppHandle, x: f64, y: f64) -> Option<((f64, f64, f64, f64), f
     ))
 }
 
+/// Where the popover goes and how the page draws its opening.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Placement {
+    /// Window position and size, physical pixels.
+    #[serde(skip)]
+    pub x: i32,
+    #[serde(skip)]
+    pub y: i32,
+    #[serde(skip)]
+    pub w: u32,
+    #[serde(skip)]
+    pub h: u32,
+    /// Centre of the beak from the left edge of the card (points), when it is drawn (macOS, icon known).
+    pub beak: Option<f64>,
+    /// The card opens downwards (from a menu bar at the top) or upwards (from a taskbar at the bottom).
+    pub down: bool,
+    pub mac: bool,
+}
+
+/// The pure geometry: `area` and `icon` in physical pixels, `card_h` in points.
+fn place(
+    area: (f64, f64, f64, f64),
+    scale: f64,
+    icon: Option<(f64, f64, f64, f64)>,
+    card_h: f64,
+    mac: bool,
+) -> Placement {
+    let (ax, ay, aw, ah) = area;
+    let (cw, ch) = (CARD_W * scale, card_h * scale);
+    let (m, edge) = (MARGIN * scale, EDGE * scale);
+    let (cx, top_bar) = match icon {
+        Some((x, y, iw, ih)) => (x + iw / 2.0, y + ih / 2.0 < ay + ah / 2.0),
+        // Keyboard shortcut without a known icon: top right on macOS, bottom right on Windows.
+        None => (ax + aw - edge - cw / 2.0, mac),
+    };
+    let card_left = (cx - cw / 2.0).min(ax + aw - edge - cw).max(ax + edge);
+    let beak =
+        (mac && top_bar && icon.is_some()).then(|| ((cx - card_left) / scale).clamp(BEAK_INSET, CARD_W - BEAK_INSET));
+    let gap = scale * if beak.is_some() { BEAK_GAP } else { GAP };
+    let card_top = match (icon, top_bar) {
+        (Some((_, y, _, ih)), true) => (y + ih + gap).max(ay + gap),
+        (Some((_, y, _, _)), false) => (y - gap).min(ay + ah - gap) - ch,
+        (None, true) => ay + gap,
+        (None, false) => ay + ah - gap - ch,
+    };
+    Placement {
+        x: (card_left - m).round() as i32,
+        y: (card_top - m).round() as i32,
+        w: (cw + 2.0 * m).round() as u32,
+        h: (ch + 2.0 * m).round() as u32,
+        beak,
+        down: top_bar,
+        mac,
+    }
+}
+
 /// Where the popover window goes: its card centred under the icon (menu bar at the top) or above it (taskbar at
 /// the bottom), kept inside the screen.
-fn popover_position(app: &AppHandle, anchor: Option<Rect>) -> Option<PhysicalPosition<i32>> {
+fn popover_placement(app: &AppHandle, anchor: Option<Rect>, card_h: f64) -> Option<Placement> {
     let probe = anchor.as_ref().map(|r| physical(r, 1.0)).map(|(x, y, _, _)| (x, y));
     let (area, scale) = match probe {
         Some((x, y)) => screen_at(app, x, y)?,
         None => screen_at(app, 0.0, 0.0)?,
     };
-    let (ax, ay, aw, ah) = area;
-    let (w, h) = (POPOVER_SIZE.0 * scale, POPOVER_SIZE.1 * scale);
-    let (m, gap, edge) = (MARGIN * scale, GAP * scale, EDGE * scale);
     let icon = anchor.map(|r| physical(&r, scale));
-    let (cx, top_bar) = match icon {
-        Some((x, y, iw, ih)) => (x + iw / 2.0, y + ih / 2.0 < ay + ah / 2.0),
-        // Keyboard shortcut without a known icon: top right on macOS, bottom right on Windows.
-        None => (ax + aw - edge - (w - 2.0 * m) / 2.0, cfg!(target_os = "macos")),
-    };
-    let card_left = (cx - (w - 2.0 * m) / 2.0)
-        .min(ax + aw - edge - (w - 2.0 * m))
-        .max(ax + edge);
-    let card_top = match (icon, top_bar) {
-        (Some((_, y, _, ih)), true) => (y + ih + gap).max(ay + gap),
-        (Some((_, y, _, _)), false) => (y - gap).min(ay + ah - gap) - (h - 2.0 * m),
-        (None, true) => ay + gap,
-        (None, false) => ay + ah - gap - (h - 2.0 * m),
-    };
-    Some(PhysicalPosition::new(
-        (card_left - m).round() as i32,
-        (card_top - m).round() as i32,
-    ))
+    Some(place(area, scale, icon, card_h, cfg!(target_os = "macos")))
+}
+
+/// Script run before the page: the last known state, so that the first render needs no round trip to the core.
+fn initial_state(app: &AppHandle) -> String {
+    let snap = core::state(app).snapshot();
+    let json = serde_json::to_string(&snap).unwrap_or_else(|_| "null".into());
+    format!("window.__SWITCHER_SNAPSHOT__ = {json};")
 }
 
 fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -127,10 +249,12 @@ fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
         _ => "index.html".to_owned(),
     };
-    popover_ctl(app).ready.store(false, Ordering::SeqCst);
-    WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App(url.into()))
+    let ctl = popover_ctl(app);
+    ctl.ready.store(false, Ordering::SeqCst);
+    let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
+    let builder = WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App(url.into()))
         .title("Comptes Claude")
-        .inner_size(POPOVER_SIZE.0, POPOVER_SIZE.1)
+        .inner_size(CARD_W + 2.0 * MARGIN, card_h + 2.0 * MARGIN)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -139,32 +263,111 @@ fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .skip_taskbar(true)
         .visible_on_all_workspaces(true)
         .accept_first_mouse(true)
-        .visible(false)
-        .build()
+        .visible(false);
+    let builder = if matches!(mode(app), Mode::Live) {
+        builder.initialization_script(initial_state(app))
+    } else {
+        builder
+    };
+    trace_step(app, "build");
+    let window = builder.build()?;
+    trace_step(app, "built");
+    // Measured option (`CLAUDE_SWITCHER_POPOVER_EARLY=1`): the window is on screen while its page loads (nothing is
+    // drawn until the page has drawn: transparent, content at opacity 0), so that WebKit loads it as a visible page.
+    if early_show() && ctl.want.load(Ordering::SeqCst) {
+        let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
+        let _ = place_window(app, &window, card_h);
+        let _ = window.show();
+        trace_step(app, "early-show");
+    }
+    Ok(window)
 }
 
-fn place_and_show(app: &AppHandle, window: &WebviewWindow) {
-    let anchor = (*popover_ctl(app).anchor.lock().expect("anchor lock")).or_else(|| crate::tray::rect(app));
-    if let Some(pos) = popover_position(app, anchor) {
-        let _ = window.set_position(pos);
+fn early_show() -> bool {
+    cfg!(target_os = "macos") && std::env::var("CLAUDE_SWITCHER_POPOVER_EARLY").as_deref() == Ok("1")
+}
+
+/// Measured option (`CLAUDE_SWITCHER_PREWARM=1`): the pointer enters the icon, the popover's page is built (hidden),
+/// so that the click finds it drawn. Freed again after `PREWARM_FREE` when no click came.
+pub fn prewarm(app: &AppHandle) {
+    if std::env::var("CLAUDE_SWITCHER_PREWARM").as_deref() != Ok("1") || !matches!(mode(app), Mode::Live) {
+        return;
     }
+    let ctl = popover_ctl(app);
+    if app.get_webview_window(POPOVER).is_some() || ctl.open.load(Ordering::SeqCst) {
+        return;
+    }
+    *ctl.trace.lock().expect("trace lock") = None;
+    if build_popover(app).is_err() {
+        return;
+    }
+    let generation = ctl.generation.load(Ordering::SeqCst);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PREWARM_FREE);
+        let ctl = popover_ctl(&app);
+        if ctl.generation.load(Ordering::SeqCst) != generation || ctl.open.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(window) = app.get_webview_window(POPOVER) {
+            ctl.ready.store(false, Ordering::SeqCst);
+            let _ = window.destroy();
+        }
+    });
+}
+
+/// The anchor of the last click, else the icon's current place.
+fn anchor(app: &AppHandle) -> Option<Rect> {
+    (*popover_ctl(app).anchor.lock().expect("anchor lock")).or_else(|| crate::tray::rect(app))
+}
+
+/// Moves and sizes the window for a card of `card_h` points; what the page needs to draw its opening.
+fn place_window(app: &AppHandle, window: &WebviewWindow, card_h: f64) -> Option<Placement> {
+    let placement = popover_placement(app, anchor(app), card_h)?;
+    let _ = window.set_size(PhysicalSize::new(placement.w, placement.h));
+    let _ = window.set_position(PhysicalPosition::new(placement.x, placement.y));
+    Some(placement)
+}
+
+/// Shows the drawn page where it belongs; the page then plays the opening.
+fn place_and_show(app: &AppHandle, window: &WebviewWindow) -> Option<Placement> {
+    let ctl = popover_ctl(app);
+    let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
+    let placement = place_window(app, window, card_h);
+    ctl.open.store(true, Ordering::SeqCst);
+    ctl.generation.fetch_add(1, Ordering::SeqCst);
     let _ = window.show();
     let _ = window.set_focus();
-    popover_ctl(app).generation.fetch_add(1, Ordering::SeqCst);
+    crate::tray::set_highlighted(app, true);
+    trace_end(app);
+    placement
 }
 
 /// Opens the popover (from the icon, the shortcut, a second launch, the notification).
 pub fn show_popover(app: &AppHandle) {
     let ctl = popover_ctl(app);
     match app.get_webview_window(POPOVER) {
-        Some(window) if ctl.ready.load(Ordering::SeqCst) => place_and_show(app, &window),
+        Some(window) if ctl.ready.load(Ordering::SeqCst) => {
+            trace_begin(app, false);
+            // Warm: the page is drawn (its content faded out at the last closing): show it, then replay the opening.
+            if let Some(placement) = place_and_show(app, &window) {
+                let _ = window.emit_to(POPOVER, "popover-open", &placement);
+            }
+        }
         // Built but not drawn yet: `popover_ready` shows it.
-        Some(_) => {}
+        Some(_) => {
+            if ctl.trace.lock().expect("trace lock").is_none() {
+                trace_begin(app, true);
+            }
+            ctl.want.store(true, Ordering::SeqCst);
+        }
         None => {
+            trace_begin(app, true);
+            ctl.want.store(true, Ordering::SeqCst);
             let _ = build_popover(app);
         }
     }
-    // The list is refreshed at each opening (contract: on open and every 5 min).
+    // The list is refreshed at each opening (contract: on open and every 5 min), beside the opening.
     let stale = core::state(app)
         .model
         .lock()
@@ -175,12 +378,38 @@ pub fn show_popover(app: &AppHandle) {
     }
 }
 
-/// The page of the popover has drawn: show it where it belongs.
-pub fn popover_ready(app: &AppHandle) {
-    popover_ctl(app).ready.store(true, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window(POPOVER) {
-        place_and_show(app, &window);
+/// The page of the popover has drawn (its card is `card_h` points high): show it where it belongs. The page plays
+/// the opening with what this returns. `marks`: the page's own steps (wall clock, ms since the Unix epoch).
+pub fn popover_ready(app: &AppHandle, card_h: Option<f64>, marks: Vec<(String, f64)>) -> Option<Placement> {
+    let ctl = popover_ctl(app);
+    if let Some(h) = card_h.filter(|h| h.is_finite() && *h > 0.0) {
+        *ctl.card_h.lock().expect("card lock") = Some(h.max(CARD_MIN_H));
     }
+    if let Some((_, t)) = ctl.trace.lock().expect("trace lock").as_mut() {
+        for (name, at) in marks {
+            t.steps.push((format!("page:{name}"), at - t.at_ms));
+        }
+    }
+    trace_step(app, "ready");
+    ctl.ready.store(true, Ordering::SeqCst);
+    // Built ahead (pointer on the icon) and no click yet: it waits, hidden, for `show_popover`.
+    if !ctl.want.swap(false, Ordering::SeqCst) {
+        return None;
+    }
+    let window = app.get_webview_window(POPOVER)?;
+    place_and_show(app, &window)
+}
+
+/// The card changed height while open (the list grew or shrank): the window follows, its anchored edge stays.
+pub fn popover_resize(app: &AppHandle, card_h: f64) -> Option<Placement> {
+    if !card_h.is_finite() || card_h <= 0.0 {
+        return None;
+    }
+    let ctl = popover_ctl(app);
+    let h = card_h.max(CARD_MIN_H);
+    *ctl.card_h.lock().expect("card lock") = Some(h);
+    let window = app.get_webview_window(POPOVER)?;
+    place_window(app, &window, h)
 }
 
 pub fn toggle_popover(app: &AppHandle, anchor: Option<Rect>) {
@@ -188,11 +417,7 @@ pub fn toggle_popover(app: &AppHandle, anchor: Option<Rect>) {
     if anchor.is_some() {
         *ctl.anchor.lock().expect("anchor lock") = anchor;
     }
-    let visible = app
-        .get_webview_window(POPOVER)
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-    if visible {
+    if ctl.open.load(Ordering::SeqCst) {
         hide_popover(app);
         return;
     }
@@ -207,22 +432,34 @@ pub fn toggle_popover(app: &AppHandle, anchor: Option<Rect>) {
     }
 }
 
-/// Hides the popover and frees its webview a minute later if it was not reopened meanwhile.
+/// Closes the popover: the page plays the closing, the window is hidden right after, and its webview is freed a
+/// minute later if it was not reopened meanwhile.
 pub fn hide_popover(app: &AppHandle) {
     if matches!(mode(app), Mode::Demo { .. }) {
+        return;
+    }
+    let ctl = popover_ctl(app);
+    if !ctl.open.swap(false, Ordering::SeqCst) {
         return;
     }
     let Some(window) = app.get_webview_window(POPOVER) else {
         return;
     };
-    let _ = window.hide();
-    let ctl = popover_ctl(app);
     *ctl.hidden_at.lock().expect("hidden lock") = Some(Instant::now());
-    let generation = ctl.generation.load(Ordering::SeqCst);
+    crate::tray::set_highlighted(app, false);
+    let _ = window.emit_to(POPOVER, "popover-close", ());
+    let generation = ctl.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(FREE_AFTER);
+        std::thread::sleep(CLOSE_ANIMATION);
         let ctl = popover_ctl(&app);
+        if ctl.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Some(window) = app.get_webview_window(POPOVER) {
+            let _ = window.hide();
+        }
+        std::thread::sleep(FREE_AFTER.saturating_sub(CLOSE_ANIMATION));
         if ctl.generation.load(Ordering::SeqCst) != generation {
             return;
         }
@@ -238,6 +475,45 @@ pub fn hide_popover(app: &AppHandle) {
 /// A click outside the popover takes the focus from it: it closes, like a native popover.
 pub fn popover_lost_focus(app: &AppHandle) {
     hide_popover(app);
+}
+
+/// Benchmark of the cold opening (`CLAUDE_SWITCHER_POPOVER_BENCH=<file.json>` with `--demo list`): the webview is
+/// freed and the popover opened `runs` times; the traces go to `file` and the app quits. The CI bounds the delays.
+pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize) {
+    std::thread::spawn(move || {
+        let mut traces = Vec::new();
+        std::thread::sleep(Duration::from_secs(3));
+        for _ in 0..runs {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(w) = handle.get_webview_window(POPOVER) {
+                    let _ = w.destroy();
+                }
+                let ctl = popover_ctl(&handle);
+                ctl.ready.store(false, Ordering::SeqCst);
+                ctl.open.store(false, Ordering::SeqCst);
+                if let Ok(mut last) = ctl.last.lock() {
+                    *last = None;
+                }
+                *ctl.trace.lock().expect("trace lock") = None;
+            });
+            std::thread::sleep(Duration::from_millis(1500));
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || show_popover(&handle));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let trace = loop {
+                let done = popover_ctl(&app).last.lock().ok().and_then(|t| t.clone());
+                if done.is_some() || Instant::now() > deadline {
+                    break done;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            traces.push(trace);
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+        let _ = std::fs::write(&file, serde_json::to_string_pretty(&traces).unwrap_or_default());
+        app.exit(0);
+    });
 }
 
 // ---------- Notification ----------
@@ -345,6 +621,40 @@ pub fn show_parity(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AREA: (f64, f64, f64, f64) = (0.0, 50.0, 3024.0, 1846.0);
+
+    #[test]
+    fn mac_beak_points_at_the_icon_centre() {
+        // Icon 44 x 48 physical at x = 2400 on a 2x screen, menu bar at the top.
+        let p = place(AREA, 2.0, Some((2400.0, 2.0, 44.0, 48.0)), 420.0, true);
+        let card_left = f64::from(p.x) + MARGIN * 2.0;
+        let beak_px = card_left + p.beak.unwrap() * 2.0;
+        assert!((beak_px - 2422.0).abs() < 1.0, "beak at {beak_px}");
+        assert!(p.down);
+        // Card top 9 points under the icon.
+        assert_eq!(f64::from(p.y) + MARGIN * 2.0, 2.0 + 48.0 + 18.0);
+        assert_eq!((p.w, p.h), (832, 952));
+    }
+
+    #[test]
+    fn beak_stays_off_the_card_corner_near_the_screen_edge() {
+        let p = place(AREA, 2.0, Some((2990.0, 2.0, 30.0, 48.0)), 420.0, true);
+        assert_eq!(p.beak, Some(CARD_W - BEAK_INSET));
+        // The card stays 8 points inside the screen.
+        assert_eq!(f64::from(p.x) + MARGIN * 2.0 + CARD_W * 2.0, 3024.0 - 16.0);
+    }
+
+    #[test]
+    fn windows_taskbar_opens_upwards_without_beak_and_grows_with_the_list() {
+        let area = (0.0, 0.0, 1920.0, 1032.0);
+        let p = place(area, 1.0, Some((1700.0, 1040.0, 24.0, 40.0)), 498.0, false);
+        assert_eq!(p.beak, None);
+        assert!(!p.down);
+        assert_eq!(p.h, (498.0 + 2.0 * MARGIN) as u32);
+        // Card bottom 4 points above the work area's bottom (the taskbar).
+        assert_eq!(f64::from(p.y) + MARGIN + 498.0, 1032.0 - 4.0);
+    }
 
     #[test]
     fn query_values_are_encoded() {

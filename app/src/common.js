@@ -85,17 +85,29 @@ export function toView(a) {
     hue: hueOf(a),
     used: Math.max(0, Math.min(100, Math.round(Number(a.weekly_pct) || 0))),
     reset: new Date(a.weekly_resets_at),
+    stopped: isStopped(a.subscription_status),
   };
+}
+
+/** Subscription statuses with which an account can be used ("unknown": not read, kept usable). Same rule as model.rs. */
+const USABLE = ["active", "trialing", "past_due", "unknown"];
+
+/** The subscription has stopped (canceled, unpaid...): listed apart, never clickable. A missing or unknown status keeps the account usable. */
+export function isStopped(/** @type {any} */ status) {
+  const s = typeof status === "string" ? status.trim().toLowerCase() : "";
+  return s !== "" && !USABLE.includes(s);
 }
 
 /** @typedef {ReturnType<typeof toView>} View */
 
-/** Free accounts first, then full ones, each by reset time (mockup order). */
+/** Free accounts first, then full ones, each by reset time (mockup order), then the stopped subscriptions. */
 export function sorted(/** @type {View[]} */ accounts) {
   const byReset = (/** @type {View} */ a, /** @type {View} */ b) => a.reset.getTime() - b.reset.getTime();
+  const usable = accounts.filter(a => !a.stopped);
   return {
-    free: accounts.filter(a => a.used < 100).sort(byReset),
-    full: accounts.filter(a => a.used >= 100).sort(byReset),
+    free: usable.filter(a => a.used < 100).sort(byReset),
+    full: usable.filter(a => a.used >= 100).sort(byReset),
+    stopped: accounts.filter(a => a.stopped).sort((a, b) => a.local.localeCompare(b.local)),
   };
 }
 
@@ -153,6 +165,7 @@ export function rowHTML(/** @type {View} */ a, /** @type {PopState} */ s, /** @t
     l2 = `<span>${esc(s.message || "Claude ne s’est pas rouvert")}</span>`;
     right = `<span class="btn" data-retry>Réessayer</span>`;
   }
+  if (a.stopped) { l2 = "Abonnement arrêté"; right = ""; cls += " off"; }
   if (isActive) cls += " active";
   if (dim) cls += " dim";
   return `<button class="${cls}" data-id="${esc(a.id)}">
@@ -169,11 +182,12 @@ export function popHTML(/** @type {PopState} */ s, /** @type {View[]} */ account
       <form data-unlock><input class="field${s.unlockError ? " bad" : ""}" type="password" placeholder="Mot de passe" value="${s.typed ? "••••••••••" : ""}" autocomplete="current-password"${s.unlocking ? " disabled" : ""}>
       <button class="btn primary" type="submit"${s.unlocking ? " disabled" : ""}>${s.unlocking ? ICON.spin : "Déverrouiller"}</button>${err}</form></div>`;
   }
-  const { free, full } = sorted(accounts);
+  const { free, full, stopped } = sorted(accounts);
   return `<div class="head"><h1>Comptes Claude</h1><button class="icon-btn" aria-label="Menu" data-menu>${ICON.more}</button></div>
     <div class="list">
       ${free.length ? `<div class="sec">${free.length > 1 ? "Libres" : "Libre"}</div>${free.map(a => rowHTML(a, s, now)).join("")}` : ""}
       ${full.length ? `<div class="sec">Quota atteint</div>${full.map(a => rowHTML(a, s, now)).join("")}` : ""}
+      ${stopped.length ? `<div class="sec">Abonnement arrêté</div>${stopped.map(a => rowHTML(a, s, now)).join("")}` : ""}
     </div>`;
 }
 
@@ -208,6 +222,12 @@ export function applyTheme(/** @type {string|null} */ forced) {
 }
 
 export const isMac = /Mac/.test(navigator.userAgent);
+
+/** The beak of the macOS popover (it points at the menu bar icon; Windows has none, as the mockup draws it). */
+export const BEAK = `<svg class="beak" width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
+<path class="beak-fill" d="M0 9C4.6 9 6.9 .5 10 .5S15.4 9 20 9V10H0Z"/><path class="beak-line" d="M0 9C4.6 9 6.9 .5 10 .5S15.4 9 20 9"/></svg>`;
+
+document.documentElement.dataset.os = isMac ? "mac" : "win";
 
 /** Waits until Inter is really in use, so that nothing is measured or captured on a fallback font. */
 export async function fontsReady() {
