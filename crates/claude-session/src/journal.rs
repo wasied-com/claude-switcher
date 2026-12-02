@@ -22,6 +22,8 @@ pub struct JournalScan {
     pub logged_in: bool,
     /// A 401 / unauthorized / invalid_grant line was written.
     pub auth_failure: bool,
+    /// A line names the account asked for (`scan_account`): `accountId=<uuid>` or `acct:<uuid>`.
+    pub account_mentioned: bool,
 }
 
 /// `now` in local time, truncated to the second (the journal has no sub-second).
@@ -102,6 +104,18 @@ pub fn line_is_auth_failure(line: &str) -> bool {
 /// Reads the journal files modified since `since` and reports what they say
 /// about lines written at or after `since` (local time of the machine).
 pub fn scan(profile: &Profile, since: NaiveDateTime) -> JournalScan {
+    scan_account(profile, since, None)
+}
+
+/// Same as [`scan`], and also reports whether a line since `since` names `account` (the app journals the account it
+/// signs in as `accountId=<uuid>` or `cacheKey=acct:<uuid>`; the first sign-in is proven by it, the relaunch of a
+/// switch by the "logged in" line).
+pub fn scan_account(
+    profile: &Profile,
+    since: NaiveDateTime,
+    account: Option<uuid::Uuid>,
+) -> JournalScan {
+    let needle = account.map(|a| a.to_string().to_ascii_lowercase());
     let mut out = JournalScan::default();
     let slack = Duration::from_secs(2);
     for (mtime, path) in journal_files(profile) {
@@ -119,6 +133,12 @@ pub fn scan(profile: &Profile, since: NaiveDateTime) -> JournalScan {
             }
             if line.contains(LOGGED_IN_MARKER) {
                 out.logged_in = true;
+            }
+            if needle
+                .as_ref()
+                .is_some_and(|n| line.to_ascii_lowercase().contains(n.as_str()))
+            {
+                out.account_mentioned = true;
             }
             if line_is_auth_failure(line) {
                 out.auth_failure = true;

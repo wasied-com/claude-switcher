@@ -67,6 +67,12 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Get-CimInstance Win32_VideoController | Select-Object CurrentHorizontalResolution, CurrentVerticalResolution
 
+      - name: Sign-in script of Windows (real UI Automation against a stand-in sign-in screen)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./app/src-tauri/scripts/test/test-login-win.ps1
+
       - name: Session engine tests
         working-directory: crates/claude-session
         run: cargo test --locked

@@ -62,6 +62,13 @@
 //! 7. any failure after step 2 rolls back to the state of step 3 (closing the
 //!    app again, restoring the 3 keys and the cookies, relaunching).
 //!
+//! ## The first sign-in
+//!
+//! [`Switcher::login`] handles an account without a usable copy: it copies the current session, removes the account
+//! (never "Se déconnecter"), relaunches Claude on its sign-in screen, has a [`LoginUi`] type the address and the code
+//! (the code comes from a [`CodeSource`], requested BEFORE the mail), verifies, copies the new session and relaunches.
+//! Any failure rolls back to the session of before.
+//!
 //! Never coded, on purpose: "Se déconnecter" (sign out).
 
 pub mod app;
@@ -70,6 +77,7 @@ pub mod error;
 mod fsutil;
 pub mod import;
 pub mod journal;
+pub mod login;
 pub mod profile;
 pub mod seal;
 pub mod snapshot;
@@ -80,6 +88,9 @@ pub use app::{AppControl, ProcessMatcher, SystemApp};
 pub use config::{ACCOUNT_KEYS, AccountKeys};
 pub use error::{RollbackOutcome, SessionError, SwitchError, VerifyFailure};
 pub use import::{ImportReport, read_backup};
+pub use login::{
+    CodeError, CodeSource, LoginError, LoginEvent, LoginOptions, LoginReport, LoginUi, UiError,
+};
 pub use profile::Profile;
 #[cfg(windows)]
 pub use seal::DpapiSealer;

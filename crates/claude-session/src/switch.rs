@@ -134,7 +134,7 @@ pub struct SwitchReport {
 }
 
 /// The profile exactly as it was before the switch.
-struct PreState {
+pub(crate) struct PreState {
     config_bytes: Vec<u8>,
     keys: AccountKeys,
     cookies: Option<Vec<u8>>,
@@ -161,7 +161,7 @@ impl Switcher {
         &self.vault
     }
 
-    fn lock(&self) -> Result<File, SwitchError> {
+    pub(crate) fn lock(&self) -> Result<File, SwitchError> {
         let f = File::options()
             .create(true)
             .write(true)
@@ -172,7 +172,7 @@ impl Switcher {
         Ok(f)
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.vault
             .app()
             .running_pids()
@@ -197,7 +197,7 @@ impl Switcher {
     }
 
     /// Closes the app: polite request, then kill. `Ok(forced)`.
-    fn close_app(&self, opts: &SwitchOptions) -> Result<bool, SwitchError> {
+    pub(crate) fn close_app(&self, opts: &SwitchOptions) -> Result<bool, SwitchError> {
         if !self.running() {
             return Ok(false);
         }
@@ -219,7 +219,7 @@ impl Switcher {
         Ok(true)
     }
 
-    fn capture_pre(&self) -> Result<PreState, SessionError> {
+    pub(crate) fn capture_pre(&self) -> Result<PreState, SessionError> {
         let profile = self.vault.profile();
         let config_bytes = profile.read_config_bytes()?;
         let keys = AccountKeys::from_config(&config::parse(&config_bytes)?);
@@ -261,7 +261,7 @@ impl Switcher {
     }
 
     /// Rollback: close the app, restore the profile if it was touched, relaunch.
-    fn rollback(
+    pub(crate) fn rollback(
         &self,
         pre: &PreState,
         touched: bool,
@@ -282,7 +282,7 @@ impl Switcher {
     }
 
     /// Rolls back after `cause` and builds the error to return.
-    fn fail_with(
+    pub(crate) fn fail_with(
         &self,
         pre: &PreState,
         touched: bool,
