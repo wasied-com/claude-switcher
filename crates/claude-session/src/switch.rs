@@ -378,7 +378,7 @@ impl Switcher {
             Err(SessionError::NoSnapshot(u)) => return Err(SwitchError::NoSnapshot(u)),
             Err(e) => return Err(SwitchError::early(e)),
         };
-        if !snap.keys.has_tokens() || snap.cookies.is_empty() {
+        if snap.cookies.is_empty() || !(snap.keys.has_tokens() || crate::profile::cookies_hold_session(&snap.cookies)) {
             return Err(SwitchError::early(SessionError::CorruptSnapshot(
                 "the copy has no tokens or no cookies".into(),
             )));

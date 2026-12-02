@@ -22,6 +22,9 @@ enum OnCode {
     SignIn,
     /// The app signs in as another account.
     SignInAsOther,
+    /// The app signs in as the target with the session cookie only: no OAuth token yet (Windows MSIX 18.x, measured
+    /// 2026-12-02 on CHATONPC: "nothing usable is held (cold miss)" after a successful sign-in).
+    SignInWithoutTokens,
     /// The code is wrong: nothing happens.
     Nothing,
 }
@@ -65,15 +68,20 @@ impl LoginUi for FakeUi {
         assert_eq!(code, CODE);
         let account = match self.on_code {
             OnCode::Nothing => return Ok(()),
-            OnCode::SignIn => self.target,
+            OnCode::SignIn | OnCode::SignInWithoutTokens => self.target,
             OnCode::SignInAsOther => self.other,
         };
         let fresh = config_for(account, "NEW", false);
         let mut cfg: Value =
             serde_json::from_slice(&std::fs::read(&self.env_profile.config).unwrap()).unwrap();
         for k in claude_session::ACCOUNT_KEYS {
-            if let Some(v) = fresh.get(k) {
-                cfg[k] = v.clone();
+            match fresh.get(k) {
+                Some(v) if !(matches!(self.on_code, OnCode::SignInWithoutTokens) && k.starts_with("oauth:")) => {
+                    cfg[k] = v.clone();
+                }
+                _ => {
+                    cfg.as_object_mut().unwrap().remove(k);
+                }
             }
         }
         std::fs::write(
@@ -569,4 +577,25 @@ fn a_session_lost_at_the_restart_is_an_error_and_the_old_session_is_back() {
     );
     assert!(!r.env.vault().has(uuid(UUID_B)), "the dead copy is discarded");
     assert_profile_is_a(&r.env);
+}
+
+#[test]
+fn a_sign_in_without_tokens_yet_is_confirmed_by_the_journal_and_copied() {
+    for layout in [Layout::Windows, Layout::Mac] {
+        let r = rig(layout, 1, OnCode::SignInWithoutTokens);
+        let report = r
+            .env
+            .switcher
+            .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
+            .expect("a session cookie with the journal line is a valid sign-in");
+        assert_eq!(report.previous, Some(uuid(UUID_A)));
+        let cfg = r.env.config_json();
+        assert_eq!(cfg["lastKnownAccountUuid"], json!(UUID_B));
+        // the departing account's tokens are not left behind on the new session
+        assert!(cfg.get("oauth:tokenCacheV2").is_none() && cfg.get("oauth:tokenCache").is_none());
+        let b = r.env.vault().load(uuid(UUID_B)).unwrap();
+        assert_eq!(b.cookies, cookie_bytes("NEW"));
+        assert!(!b.keys.has_tokens());
+        assert!(r.env.app.running());
+    }
 }

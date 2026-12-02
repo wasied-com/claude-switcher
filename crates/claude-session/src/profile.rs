@@ -187,3 +187,13 @@ fn profile_from_journal(journal: &Path) -> Option<PathBuf> {
         Some(PathBuf::from(dir))
     }
 }
+
+/// Name of the cookie that holds the claude.ai session (cookie names are not encrypted in the cookie database).
+pub(crate) const SESSION_COOKIE: &[u8] = b"sessionKey";
+
+/// True when a cookie database holds the claude.ai session cookie. Recent versions of the app (Windows MSIX 18.x,
+/// measured 2026-12-02) sign in with this cookie and issue the OAuth tokens of `config.json` only later, on demand:
+/// a signed-in session may have no token yet.
+pub(crate) fn cookies_hold_session(cookies: &[u8]) -> bool {
+    cookies.windows(SESSION_COOKIE.len()).any(|w| w == SESSION_COOKIE)
+}

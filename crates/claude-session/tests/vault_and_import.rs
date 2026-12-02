@@ -406,3 +406,16 @@ fn import_never_replaces_a_newer_vault_copy() {
         cookie_bytes("A-fresh")
     );
 }
+
+#[test]
+fn a_session_without_tokens_but_with_the_session_cookie_is_saved_and_switched_to() {
+    let env = Env::new(Layout::Windows);
+    env.put_session(UUID_A, "A", false, false);
+    // recent app versions sign in with the cookie and issue the tokens later: config holds the uuid only
+    std::fs::write(&env.profile.config, format!(r#"{{"locale":"fr","lastKnownAccountUuid":"{UUID_A}"}}"#)).unwrap();
+    let info = env.vault().save_current().expect("cookie session is a session");
+    assert_eq!(info.account, uuid(UUID_A));
+    // without the session cookie it is not a session
+    std::fs::write(&env.profile.cookies, b"SQLite format 3\0NOTHING").unwrap();
+    assert!(matches!(env.vault().save_current(), Err(SessionError::NoSession)));
+}

@@ -623,10 +623,12 @@ impl Switcher {
             let scan = journal::scan_account(self.vault().profile(), typed_at, Some(target));
             // The tokens of the target in config.json are what the server issued for the code; the journal confirms
             // the app took them. A 401 line is not held against a sign-in that just produced fresh tokens.
+            // Recent app versions (Windows MSIX 18.x, measured 2026-12-02) sign in with the session cookie and issue
+            // the tokens only later, on demand: the journal line "account active and logged in" after the code was
+            // typed, with the target in config.json, is then the proof.
             if running
                 && uuid == Some(target)
-                && tokens
-                && (scan.logged_in || scan.account_mentioned)
+                && ((tokens && (scan.logged_in || scan.account_mentioned)) || scan.logged_in)
             {
                 return Ok(());
             }
@@ -649,13 +651,10 @@ impl Switcher {
     }
 }
 
-/// Name of the cookie that holds the claude.ai session (the names are not encrypted in the cookie database).
-const SESSION_COOKIE: &[u8] = b"sessionKey";
-
 /// True when the cookie database on disk already holds the session cookie (proof of a Chromium flush).
 fn cookie_file_has_session(path: &std::path::Path) -> bool {
     std::fs::read(path)
-        .map(|b| b.windows(SESSION_COOKIE.len()).any(|w| w == SESSION_COOKIE))
+        .map(|b| crate::profile::cookies_hold_session(&b))
         .unwrap_or(false)
 }
 
