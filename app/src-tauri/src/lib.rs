@@ -3,6 +3,7 @@
 //!
 //! - `core`: state, refresh (every 5 min and at each opening), unlock, switch.
 //! - `api`: backend client (`/v1/...`), demo data when no backend is configured.
+//! - `ui_driver`: types the address and the code into the sign-in screen of Claude (UI Automation, Accessibility).
 //! - `engine`: the session engine: `SessionEngine` (over `claude-session`) live, `FakeEngine` in demo and parity.
 //! - `tray` + `icon`: the permanent icon drawn at run time; `ui`: the windows; `snapshot`: the parity captures.
 //!
@@ -19,6 +20,7 @@ mod snapshot;
 mod token;
 mod tray;
 mod ui;
+mod ui_driver;
 mod updates;
 
 use std::path::PathBuf;
@@ -108,11 +110,14 @@ fn build_state(app: &AppHandle, launch: &Launch) -> AppState {
     // scenario's active account and knows every session but the scenario's target (so that switching to it plays the
     // first sign-in once), and touches nothing.
     let engine: Arc<dyn Engine> = match launch.mode {
-        Mode::Live => Arc::new(SessionEngine::new(
-            app.path()
+        Mode::Live => {
+            let data_dir = app
+                .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("claude-switcher")),
-        )),
+                .unwrap_or_else(|_| std::env::temp_dir().join("claude-switcher"));
+            let ui = ui_driver::platform_ui(&data_dir);
+            Arc::new(SessionEngine::new(data_dir, ui))
+        }
         _ => Arc::new(FakeEngine::new(
             Some(fixture.scenario.active.clone()),
             fixture

@@ -35,10 +35,18 @@ struct FakeUi {
     other: Uuid,
     on_code: OnCode,
     fail_email: Mutex<Option<UiError>>,
+    not_ready: Mutex<Option<UiError>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
 impl LoginUi for FakeUi {
+    fn ready(&self) -> Result<(), UiError> {
+        match self.not_ready.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     fn submit_email(&self, email: &str) -> Result<(), UiError> {
         self.log.lock().unwrap().push(format!("email:{email}"));
         match self.fail_email.lock().unwrap().take() {
@@ -158,6 +166,7 @@ fn rig(layout: Layout, pending: usize, on_code: OnCode) -> Rig {
         other: uuid(UUID_C),
         on_code,
         fail_email: Mutex::new(None),
+        not_ready: Mutex::new(None),
         log: log.clone(),
     };
     let codes = FakeCodes::new(log.clone(), pending);
@@ -426,6 +435,7 @@ fn a_profile_without_a_session_signs_in_without_a_departure_copy() {
         other: uuid(UUID_C),
         on_code: OnCode::SignIn,
         fail_email: Mutex::new(None),
+        not_ready: Mutex::new(None),
         log: log.clone(),
     };
     let codes = FakeCodes::new(log, 0);
@@ -435,4 +445,28 @@ fn a_profile_without_a_session_signs_in_without_a_departure_copy() {
         .unwrap();
     assert!(!report.saved_previous && report.previous.is_none());
     assert!(env.vault().has(uuid(UUID_B)));
+}
+
+#[test]
+fn a_missing_permission_is_refused_before_anything_is_touched() {
+    let r = rig(Layout::Windows, 0, OnCode::SignIn);
+    *r.ui.not_ready.lock().unwrap() = Some(UiError::AccessDenied("accessibility".into()));
+    let err = r
+        .env
+        .switcher
+        .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LoginError::Ui {
+                error: UiError::AccessDenied(_),
+                rollback: RollbackOutcome::NotNeeded
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(r.log.lock().unwrap().is_empty(), "nothing was requested");
+    assert!(r.env.app.running(), "the app was never closed");
+    assert_eq!(r.env.config_json(), config_for(uuid(UUID_A), "A", true));
 }

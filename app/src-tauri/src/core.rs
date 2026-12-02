@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use claude_session::{CodeError, CodeSource};
+
 use crate::api::{Api, ApiError, Fixture, LoginStatus};
-use crate::engine::{Engine, Progress, SignInCodes, SwitchError};
+use crate::engine::{Engine, Progress};
 use crate::model::{full_notice, Account};
 use crate::{token, tray, ui};
 
@@ -203,34 +205,49 @@ pub async fn unlock(app: AppHandle, password: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The sign-in code of an account, asked to the backend and waited for (first sign-in on this computer).
+/// The sign-in code of an account, asked to the backend (which gets it from the mail relay): the first sign-in of an
+/// account on this computer. `request` is made BEFORE the mail is requested, so the backend matches the right mail.
 struct BackendCodes {
     app: AppHandle,
+    account_id: String,
 }
 
-impl SignInCodes for BackendCodes {
-    fn wait_code(&self, account: &Account, timeout: Duration) -> Result<String, SwitchError> {
+/// How a backend failure reads for the sign-in machine.
+fn code_error(e: ApiError) -> CodeError {
+    match e {
+        ApiError::Unauthorized | ApiError::TooManyAttempts => CodeError::Rejected(e.message()),
+        ApiError::Network(_) | ApiError::Server(_) => CodeError::Unavailable(e.message()),
+    }
+}
+
+/// What a look at the request gives: the code once (`Ready`), nothing while pending, an error when expired.
+fn code_of(answer: crate::api::LoginState) -> Result<Option<String>, CodeError> {
+    match (answer.status, answer.code) {
+        (LoginStatus::Ready, Some(code)) => Ok(Some(code)),
+        (LoginStatus::Expired, _) => Err(CodeError::Expired),
+        _ => Ok(None),
+    }
+}
+
+impl CodeSource for BackendCodes {
+    fn request(&self) -> Result<String, CodeError> {
         let st = state(&self.app);
-        let token = st.token().ok_or(SwitchError::NoSignInCode)?;
-        tauri::async_runtime::block_on(async {
-            let request = st
-                .api
-                .create_login_request(&token, &account.id)
-                .await
-                .map_err(|e| SwitchError::Other(e.message()))?;
-            let deadline = Instant::now() + timeout;
-            while Instant::now() < deadline {
-                if let Ok(answer) = st.api.login_request(&token, &request.request_id).await {
-                    match (answer.status, answer.code) {
-                        (LoginStatus::Ready, Some(code)) => return Ok(code),
-                        (LoginStatus::Expired, _) => return Err(SwitchError::NoSignInCode),
-                        _ => {}
-                    }
-                }
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(SwitchError::NoSignInCode)
-        })
+        let token = st
+            .token()
+            .ok_or_else(|| CodeError::Rejected("no device token".into()))?;
+        tauri::async_runtime::block_on(st.api.create_login_request(&token, &self.account_id))
+            .map(|r| r.request_id)
+            .map_err(code_error)
+    }
+
+    fn poll(&self, request: &str) -> Result<Option<String>, CodeError> {
+        let st = state(&self.app);
+        let token = st
+            .token()
+            .ok_or_else(|| CodeError::Rejected("no device token".into()))?;
+        tauri::async_runtime::block_on(st.api.login_request(&token, request))
+            .map_err(code_error)
+            .and_then(code_of)
     }
 }
 
@@ -257,7 +274,7 @@ pub fn switch(app: &AppHandle, id: &str) {
         } else {
             Op::FirstLogin {
                 target: id.to_owned(),
-                left: 40,
+                left: 60,
                 progress: 0,
             }
         };
@@ -268,7 +285,10 @@ pub fn switch(app: &AppHandle, id: &str) {
     let app = app.clone();
     std::thread::spawn(move || {
         let st = state(&app);
-        let codes = BackendCodes { app: app.clone() };
+        let codes = BackendCodes {
+            app: app.clone(),
+            account_id: target.id.clone(),
+        };
         let id = target.id.clone();
         let on_progress = |p: Progress| {
             let op = match p {

@@ -42,6 +42,12 @@ impl std::error::Error for UiError {}
 /// Drives the sign-in screen of the freshly launched Claude app. Implemented per OS (Windows: UI Automation,
 /// macOS: Accessibility). Every call blocks until the screen reached its goal or the call gave up.
 pub trait LoginUi: Send + Sync {
+    /// Checked BEFORE anything is touched: can this program drive another application at all? macOS: asks for the
+    /// Accessibility permission (the prompt appears the first time) and answers [`UiError::AccessDenied`] until it is
+    /// granted, so a missing permission never costs the user an app restart. Default: always ready.
+    fn ready(&self) -> Result<(), UiError> {
+        Ok(())
+    }
     /// From the freshly launched app to the "check your mail" screen: wait for the sign-in screen, accept the cookie
     /// banner, "Commencer", type `email`, "Continuer avec l'e-mail". Returns once the mail has been requested.
     fn submit_email(&self, email: &str) -> Result<(), UiError>;
@@ -265,6 +271,13 @@ pub enum LoginError {
 }
 
 impl Switcher {
+    fn ready_check(&self, ui: &dyn LoginUi) -> Result<(), LoginError> {
+        ui.ready().map_err(|error| LoginError::Ui {
+            error,
+            rollback: RollbackOutcome::NotNeeded,
+        })
+    }
+
     /// Signs `target` (whose address is `email`) in Claude Desktop for the first time on this computer (or again, when
     /// its copy is dead), driving the sign-in screen. The steps:
     /// 1. close the app, copy the CURRENT session to the vault, remove the account (3 keys of `config.json` and the
@@ -290,6 +303,7 @@ impl Switcher {
             SwitchError::Session { source, rollback } => LoginError::Session { source, rollback },
             _ => LoginError::Busy,
         })?;
+        self.ready_check(ui)?;
         opts.emit(LoginEvent::Started { target });
         let sw = opts.as_switch();
         let profile = self.vault().profile();

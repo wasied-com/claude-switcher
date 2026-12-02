@@ -4,15 +4,19 @@
 //! the target one, restarts Claude and checks it (rolling back on failure). `FakeEngine` plays the same steps with
 //! delays and touches nothing: the demo and parity modes use it.
 //!
-//! The automatic first sign-in (driving the sign-in screen of Claude through UI Automation / Accessibility) is a later
-//! wave: until then an account without a saved session on this computer answers "Connexion requise".
+//! An account without a usable saved session on this computer is signed in automatically: `claude-session` drives the
+//! sign-in screen of Claude (UI Automation on Windows, Accessibility on macOS, `ui_driver`) with the code the
+//! backend gets from the mail relay. Its steps become the "Première connexion" progress of the popover.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use claude_session::{SwitchOptions, Switcher, Vault};
+use claude_session::{
+    CodeError, CodeSource, LoginError, LoginEvent, LoginOptions, LoginUi, SwitchOptions, Switcher, UiError, Vault,
+};
+use uuid::Uuid;
 
 use crate::model::Account;
 
@@ -34,6 +38,14 @@ pub enum SwitchError {
     MissionInProgress,
     /// The sign-in code did not arrive in time.
     NoSignInCode,
+    /// macOS: this app may not drive Claude yet (Accessibility permission).
+    AccessibilityDenied,
+    /// The sign-in screen of Claude never showed up (or a step of it did not).
+    SignInScreenNotFound,
+    /// Claude asks to prove being human: it cannot be done for the person.
+    Captcha,
+    /// The code was typed but Claude did not confirm the account.
+    SignInNotConfirmed,
     /// No saved session of this account on this computer (or it is no longer accepted): Claude must be signed in.
     NeedsSignIn,
     Other(String),
@@ -45,15 +57,14 @@ impl SwitchError {
             SwitchError::ClaudeDidNotReopen => "Claude ne s’est pas rouvert".into(),
             SwitchError::MissionInProgress => "Mission en cours".into(),
             SwitchError::NoSignInCode => "Code de connexion pas reçu".into(),
+            SwitchError::AccessibilityDenied => "Accessibilité non autorisée".into(),
+            SwitchError::SignInScreenNotFound => "Écran de connexion introuvable".into(),
+            SwitchError::Captcha => "Vérification anti-robot demandée".into(),
+            SwitchError::SignInNotConfirmed => "Connexion non confirmée".into(),
             SwitchError::NeedsSignIn => "Connexion requise".into(),
             SwitchError::Other(m) => m.clone(),
         }
     }
-}
-
-/// Gives the sign-in code of an account, for the first sign-in (implemented by the app over the backend).
-pub trait SignInCodes: Send + Sync {
-    fn wait_code(&self, account: &Account, timeout: Duration) -> Result<String, SwitchError>;
 }
 
 pub trait Engine: Send + Sync + 'static {
@@ -65,7 +76,7 @@ pub trait Engine: Send + Sync + 'static {
     fn switch_to(
         &self,
         target: &Account,
-        codes: &dyn SignInCodes,
+        codes: &dyn CodeSource,
         progress: &dyn Fn(Progress),
     ) -> Result<(), SwitchError>;
 }
@@ -98,7 +109,7 @@ impl Engine for FakeEngine {
     fn switch_to(
         &self,
         target: &Account,
-        codes: &dyn SignInCodes,
+        codes: &dyn CodeSource,
         progress: &dyn Fn(Progress),
     ) -> Result<(), SwitchError> {
         if !self.has_session(&target.id) {
@@ -110,7 +121,8 @@ impl Engine for FakeEngine {
                 });
                 std::thread::sleep(Duration::from_millis(500));
             }
-            codes.wait_code(target, Duration::from_secs(5))?;
+            let request = codes.request().map_err(|e| code_error(&e))?;
+            codes.poll(&request).map_err(|e| code_error(&e))?;
         }
         progress(Progress::Restarting);
         std::thread::sleep(Duration::from_millis(1700));
@@ -143,16 +155,101 @@ pub fn mission_in_progress(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Where a first sign-in is, as the popover shows it: about a minute, a bar that never goes back.
+#[derive(Debug, Default)]
+pub struct FirstLoginMeter {
+    stage: u8,
+    last: Option<(u32, u8)>,
+    rolling_back: bool,
+    said_rolling_back: bool,
+}
+
+impl FirstLoginMeter {
+    /// Seconds the popover counts down from.
+    const BUDGET_SECS: u64 = 60;
+
+    pub fn on_event(&mut self, event: &LoginEvent) {
+        let stage = match event {
+            LoginEvent::Started { .. } => 3,
+            LoginEvent::Preparing => 5,
+            LoginEvent::LaunchingApp => 15,
+            LoginEvent::RequestingCode => 22,
+            LoginEvent::EnteringEmail => 30,
+            LoginEvent::WaitingForCode { .. } => 45,
+            LoginEvent::EnteringCode => 65,
+            LoginEvent::Verifying { .. } => 78,
+            LoginEvent::SavingSession => 92,
+            LoginEvent::Done => 100,
+            LoginEvent::RollingBack | LoginEvent::RolledBack => {
+                self.rolling_back = true;
+                return;
+            }
+        };
+        self.stage = self.stage.max(stage);
+    }
+
+    /// What to show now, or `None` when it is what was shown last. `elapsed_secs`: since the sign-in started. The
+    /// countdown never goes under 3 s and the bar creeps with the clock up to 90 % (the steps push it further).
+    pub fn tick(&mut self, elapsed_secs: u64) -> Option<Progress> {
+        if self.rolling_back {
+            return (!std::mem::replace(&mut self.said_rolling_back, true)).then_some(Progress::Restarting);
+        }
+        let left = Self::BUDGET_SECS.saturating_sub(elapsed_secs).max(3) as u32;
+        let creeping = (elapsed_secs * 100 / 70).min(90) as u8;
+        let floor = self.last.map_or(0, |(_, p)| p);
+        let percent = self.stage.max(creeping).max(floor);
+        let now = (left, percent);
+        if self.last == Some(now) {
+            return None;
+        }
+        self.last = Some(now);
+        Some(Progress::FirstLogin {
+            left_secs: left,
+            percent,
+        })
+    }
+}
+
+/// What the person reads for a failure of the code source.
+fn code_error(e: &CodeError) -> SwitchError {
+    match e {
+        CodeError::Expired | CodeError::Unavailable(_) => SwitchError::NoSignInCode,
+        CodeError::Rejected(_) => SwitchError::Other("Accès refusé par le serveur".into()),
+    }
+}
+
+/// What the person reads for a failure of the first sign-in.
+fn login_error(e: &LoginError) -> SwitchError {
+    match e {
+        LoginError::Busy => SwitchError::Other("Bascule déjà en cours".into()),
+        LoginError::AppWontClose => SwitchError::Other("Claude ne se ferme pas".into()),
+        LoginError::Ui { error, .. } => match error {
+            UiError::AccessDenied(_) => SwitchError::AccessibilityDenied,
+            UiError::NotFound(what) if what == "captcha" => SwitchError::Captcha,
+            UiError::NotFound(_) => SwitchError::SignInScreenNotFound,
+            UiError::Failed(_) => SwitchError::Other("Connexion impossible".into()),
+        },
+        LoginError::Code { error, .. } => code_error(error),
+        LoginError::NoCode { .. } => SwitchError::NoSignInCode,
+        LoginError::VerifyFailed { .. } => SwitchError::SignInNotConfirmed,
+        LoginError::NotReopened(_) => SwitchError::ClaudeDidNotReopen,
+        LoginError::RollbackFailed { .. } => SwitchError::Other("Retour arrière impossible".into()),
+        LoginError::Session { .. } => SwitchError::Other("Erreur de session".into()),
+    }
+}
+
 /// The real engine, over `claude-session`. The vault (encrypted copy of each account's session, in `<data>/vault`) is
 /// opened at the first switch only: nothing is read, and no keychain access happens, while the app idles.
 pub struct SessionEngine {
     data_dir: PathBuf,
     concierge: Option<PathBuf>,
     switcher: Mutex<Option<Switcher>>,
+    /// Drives the sign-in screen of Claude (none on an OS without a driver).
+    ui: Option<Arc<dyn LoginUi>>,
 }
 
 impl SessionEngine {
-    pub fn new(data_dir: PathBuf) -> Self {
+    pub fn new(data_dir: PathBuf, ui: Option<Arc<dyn LoginUi>>) -> Self {
         #[cfg(windows)]
         let concierge = Some(PathBuf::from(CONCIERGE_ROOT));
         #[cfg(not(windows))]
@@ -161,6 +258,7 @@ impl SessionEngine {
             data_dir,
             concierge,
             switcher: Mutex::new(None),
+            ui,
         }
     }
 
@@ -174,6 +272,71 @@ impl SessionEngine {
             *slot = Some(Switcher::new(vault));
         }
         Ok(f(slot.as_ref().expect("just set")))
+    }
+
+    /// The plain switch to a saved session. `Ok(Err(e))`: the engine ran and failed with `e`.
+    fn run_switch(
+        &self,
+        id: Uuid,
+        progress: &dyn Fn(Progress),
+    ) -> Result<Result<(), claude_session::SwitchError>, SwitchError> {
+        // The engine reports its steps from its own thread: they come back here through a channel, so that `progress`
+        // (borrowed, not `Send`) is only called on this thread.
+        let (tx, rx) = mpsc::channel::<()>();
+        let events = Mutex::new(tx);
+        let opts = SwitchOptions::default().on_event(move |_| {
+            if let Ok(tx) = events.lock() {
+                let _ = tx.send(());
+            }
+        });
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| self.with_switcher(|s| s.switch_to(id, &opts).map(|_| ())));
+            progress(Progress::Restarting);
+            while rx.recv_timeout(Duration::from_millis(200)).is_ok() || !run.is_finished() {}
+            run.join().map_err(|_| SwitchError::Other("Erreur interne".into()))?
+        })
+    }
+
+    /// The first sign-in of `target` (no saved session, or a dead one).
+    fn run_login(
+        &self,
+        id: Uuid,
+        target: &Account,
+        codes: &dyn CodeSource,
+        progress: &dyn Fn(Progress),
+    ) -> Result<(), SwitchError> {
+        let Some(ui) = self.ui.as_deref() else {
+            return Err(SwitchError::NeedsSignIn);
+        };
+        let (tx, rx) = mpsc::channel::<LoginEvent>();
+        let events = Mutex::new(tx);
+        let opts = LoginOptions::default().on_event(move |e| {
+            if let Ok(tx) = events.lock() {
+                let _ = tx.send(e.clone());
+            }
+        });
+        let started = Instant::now();
+        let mut meter = FirstLoginMeter::default();
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| self.with_switcher(|s| s.login(id, &target.email, ui, codes, &opts)));
+            loop {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(event) => meter.on_event(&event),
+                    Err(_) => {
+                        if run.is_finished() {
+                            break;
+                        }
+                    }
+                }
+                if let Some(p) = meter.tick(started.elapsed().as_secs()) {
+                    progress(p);
+                }
+            }
+            run.join()
+                .map_err(|_| SwitchError::Other("Erreur interne".into()))??
+                .map(|_| ())
+                .map_err(|e| login_error(&e))
+        })
     }
 }
 
@@ -206,33 +369,25 @@ impl Engine for SessionEngine {
     fn switch_to(
         &self,
         target: &Account,
-        _codes: &dyn SignInCodes,
+        codes: &dyn CodeSource,
         progress: &dyn Fn(Progress),
     ) -> Result<(), SwitchError> {
         if self.concierge.as_deref().is_some_and(mission_in_progress) {
             return Err(SwitchError::MissionInProgress);
         }
-        let id = target
+        let id: Uuid = target
             .id
             .parse()
             .map_err(|_| SwitchError::Other("Compte inconnu".into()))?;
-        // The engine reports its steps from its own thread: they come back here through a channel, so that `progress`
-        // (borrowed, not `Send`) is only called on this thread.
-        let (tx, rx) = mpsc::channel::<()>();
-        let events = Mutex::new(tx);
-        let opts = SwitchOptions::default().on_event(move |_| {
-            if let Ok(tx) = events.lock() {
-                let _ = tx.send(());
+        if self.has_session(&target.id) {
+            match self.run_switch(id, progress)? {
+                Ok(()) => return Ok(()),
+                // The saved copy is dead (the engine already went back to the previous session): sign in again.
+                Err(claude_session::SwitchError::LoginScreen { .. }) => {}
+                Err(e) => return Err(error_of(&e)),
             }
-        });
-        std::thread::scope(|scope| {
-            let run = scope.spawn(|| self.with_switcher(|s| s.switch_to(id, &opts).map(|_| ())));
-            progress(Progress::Restarting);
-            while rx.recv_timeout(Duration::from_millis(200)).is_ok() || !run.is_finished() {}
-            run.join()
-                .map_err(|_| SwitchError::Other("Erreur interne".into()))?
-                .and_then(|r| r.map_err(|e| error_of(&e)))
-        })
+        }
+        self.run_login(id, target, codes, progress)
     }
 }
 
@@ -241,9 +396,12 @@ mod tests {
     use super::*;
 
     struct NoCodes;
-    impl SignInCodes for NoCodes {
-        fn wait_code(&self, _: &Account, _: Duration) -> Result<String, SwitchError> {
-            Ok("000000".into())
+    impl CodeSource for NoCodes {
+        fn request(&self) -> Result<String, CodeError> {
+            Ok("req".into())
+        }
+        fn poll(&self, _: &str) -> Result<Option<String>, CodeError> {
+            Ok(Some("000000".into()))
         }
     }
 
@@ -283,7 +441,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("switcher-mission-{}", std::process::id()));
         std::fs::create_dir_all(root.join("missions").join("work")).unwrap();
         std::fs::write(root.join("missions").join("work").join("r-2.json"), b"{}").unwrap();
-        let mut engine = SessionEngine::new(root.join("data"));
+        let mut engine = SessionEngine::new(root.join("data"), None);
         engine.concierge = Some(root.clone());
         let target = account("00000000-0000-0000-0000-000000000001");
         let r = engine.switch_to(&target, &NoCodes, &|_| {});
@@ -306,5 +464,116 @@ mod tests {
     fn errors_say_what_happened() {
         assert_eq!(SwitchError::ClaudeDidNotReopen.message(), "Claude ne s’est pas rouvert");
         assert_eq!(SwitchError::MissionInProgress.message(), "Mission en cours");
+    }
+
+    fn shown(m: &mut FirstLoginMeter, t: u64) -> Option<(u32, u8)> {
+        match m.tick(t) {
+            Some(Progress::FirstLogin { left_secs, percent }) => Some((left_secs, percent)),
+            Some(other) => panic!("unexpected {other:?}"),
+            None => None,
+        }
+    }
+
+    #[test]
+    fn the_first_login_meter_counts_down_creeps_and_never_goes_back() {
+        let mut m = FirstLoginMeter::default();
+        assert_eq!(shown(&mut m, 0), Some((60, 0)));
+        assert_eq!(shown(&mut m, 0), None, "only changes are shown");
+        m.on_event(&LoginEvent::LaunchingApp);
+        assert_eq!(shown(&mut m, 1), Some((59, 15)));
+        // the clock alone creeps the bar, up to 90 %
+        assert_eq!(shown(&mut m, 35), Some((25, 50)));
+        assert_eq!(
+            shown(&mut m, 200),
+            Some((3, 90)),
+            "the countdown stops at 3 s, the bar at 90 %"
+        );
+        // a step never moves the bar back, and the last one fills it
+        m.on_event(&LoginEvent::Preparing);
+        assert_eq!(shown(&mut m, 200), None);
+        m.on_event(&LoginEvent::SavingSession);
+        assert_eq!(shown(&mut m, 201), Some((3, 92)));
+        m.on_event(&LoginEvent::Done);
+        assert_eq!(shown(&mut m, 201), Some((3, 100)));
+    }
+
+    #[test]
+    fn a_rollback_is_shown_once_as_a_restart() {
+        let mut m = FirstLoginMeter::default();
+        assert!(shown(&mut m, 0).is_some());
+        m.on_event(&LoginEvent::RollingBack);
+        assert_eq!(m.tick(5), Some(Progress::Restarting));
+        assert_eq!(m.tick(6), None);
+        m.on_event(&LoginEvent::RolledBack);
+        assert_eq!(m.tick(7), None);
+    }
+
+    #[test]
+    fn sign_in_failures_read_short_in_french() {
+        use claude_session::RollbackOutcome::Done;
+        let ui = |e: UiError| {
+            login_error(&LoginError::Ui {
+                error: e,
+                rollback: Done,
+            })
+        };
+        assert_eq!(
+            ui(UiError::AccessDenied("x".into())).message(),
+            "Accessibilité non autorisée"
+        );
+        assert_eq!(
+            ui(UiError::NotFound("sign-in screen not seen".into())).message(),
+            "Écran de connexion introuvable"
+        );
+        assert_eq!(
+            ui(UiError::NotFound("captcha".into())).message(),
+            "Vérification anti-robot demandée"
+        );
+        assert_eq!(ui(UiError::Failed("boom".into())).message(), "Connexion impossible");
+        assert_eq!(
+            login_error(&LoginError::NoCode { rollback: Done }).message(),
+            "Code de connexion pas reçu"
+        );
+        assert_eq!(
+            login_error(&LoginError::Code {
+                error: CodeError::Expired,
+                rollback: Done
+            })
+            .message(),
+            "Code de connexion pas reçu"
+        );
+        assert_eq!(
+            login_error(&LoginError::Code {
+                error: CodeError::Rejected("401".into()),
+                rollback: Done
+            })
+            .message(),
+            "Accès refusé par le serveur"
+        );
+        assert_eq!(
+            login_error(&LoginError::NotReopened("x".into())).message(),
+            "Claude ne s’est pas rouvert"
+        );
+        assert_eq!(
+            login_error(&LoginError::VerifyFailed {
+                reason: claude_session::VerifyFailure::NoJournalConfirmation,
+                rollback: Done
+            })
+            .message(),
+            "Connexion non confirmée"
+        );
+    }
+
+    #[test]
+    fn an_engine_without_a_driver_cannot_sign_in() {
+        let engine = SessionEngine::new(std::env::temp_dir().join("switcher-no-ui"), None);
+        let target = account("00000000-0000-0000-0000-000000000001");
+        let r = engine.run_login(
+            "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            &target,
+            &NoCodes,
+            &|_| {},
+        );
+        assert_eq!(r, Err(SwitchError::NeedsSignIn));
     }
 }
