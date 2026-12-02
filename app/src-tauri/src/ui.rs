@@ -342,26 +342,26 @@ fn early_show() -> bool {
     cfg!(target_os = "macos") && std::env::var("CLAUDE_SWITCHER_POPOVER_EARLY").as_deref() != Ok("0")
 }
 
-/// Measured option (`CLAUDE_SWITCHER_PREWARM=1`): the pointer enters the icon, the popover's page is built (hidden),
-/// so that the click finds it drawn. Freed again after `PREWARM_FREE` when no click came.
+/// The pointer enters the icon: the popover's page is built, hidden, so that the click finds it drawn, or at least
+/// finds WebKit's processes started (their start is most of a cold opening: about 0.1 s right after a closing, 1.5 s on
+/// the CI's Macs after a minute of rest, and seconds on a busy laptop). Freed again after `PREWARM_FREE` without a
+/// click. `CLAUDE_SWITCHER_PREWARM=0` turns it off.
 pub fn prewarm(app: &AppHandle) {
-    if std::env::var("CLAUDE_SWITCHER_PREWARM").as_deref() != Ok("1") || !matches!(mode(app), Mode::Live) {
+    if std::env::var("CLAUDE_SWITCHER_PREWARM").as_deref() == Ok("0") || matches!(mode(app), Mode::Parity { .. }) {
         return;
     }
     let ctl = popover_ctl(app);
-    if app.get_webview_window(POPOVER).is_some() || ctl.open.load(Ordering::SeqCst) {
+    if app.get_webview_window(POPOVER).is_some() || ctl.open.load(Ordering::SeqCst) || ctl.want.load(Ordering::SeqCst) {
         return;
     }
     *ctl.trace.lock().expect("trace lock") = None;
     if build_popover(app).is_err() {
         return;
     }
-    let generation = ctl.generation.load(Ordering::SeqCst);
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(PREWARM_FREE);
-        let ctl = popover_ctl(&app);
-        if ctl.generation.load(Ordering::SeqCst) != generation || ctl.open.load(Ordering::SeqCst) {
+    let generation = ctl.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    later(app, PREWARM_FREE, generation, |app| {
+        let ctl = popover_ctl(app);
+        if ctl.open.load(Ordering::SeqCst) || ctl.want.load(Ordering::SeqCst) {
             return;
         }
         if let Some(window) = app.get_webview_window(POPOVER) {
@@ -618,6 +618,12 @@ pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .map_or(Duration::from_millis(1500), Duration::from_secs_f64);
+    // The pointer enters the icon this long before the click (`CLAUDE_SWITCHER_POPOVER_BENCH_HOVER`, milliseconds);
+    // none: the keyboard shortcut, or a click with no hover before it.
+    let hover = std::env::var("CLAUDE_SWITCHER_POPOVER_BENCH_HOVER")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis);
     std::thread::spawn(move || {
         let mut traces = Vec::new();
         std::thread::sleep(Duration::from_secs(3));
@@ -638,6 +644,11 @@ pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize
                 *ctl.trace.lock().expect("trace lock") = None;
             });
             std::thread::sleep(gap);
+            if let Some(hover) = hover {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || prewarm(&handle));
+                std::thread::sleep(hover);
+            }
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || show_popover(&handle));
             let deadline = Instant::now() + Duration::from_secs(20);

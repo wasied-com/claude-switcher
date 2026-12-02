@@ -124,6 +124,11 @@ jobs:
         working-directory: app
         run: node tools/measure/popover.mjs --app src-tauri/target/release/${{ matrix.exe }} --gap 65 --runs 2 --out ../out/popover-bench-rest.json --max-ms 2500 --median-ms 2500
 
+      - name: Same rest, the pointer on the icon 300 ms before the click (the page is built at the hover)
+        if: ${{ !cancelled() }}
+        working-directory: app
+        run: node tools/measure/popover.mjs --app src-tauri/target/release/${{ matrix.exe }} --gap 65 --runs 2 --hover 300 --out ../out/popover-bench-hover.json --max-ms 2500 --median-ms 2500
+
       - name: Cold opening, window hidden while the page loads (macOS, the way of 0.1.8, for comparison)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         continue-on-error: true

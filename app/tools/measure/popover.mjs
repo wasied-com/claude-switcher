@@ -3,7 +3,8 @@
 //
 //   node tools/measure/popover.mjs --app <app binary> [--out <file.json>] [--max-ms 1500] [--median-ms 700]
 //                                  [--late] [--gap <seconds between the freeing and the opening, default 1.5>]
-//                                  [--runs <openings, default 5>]
+//                                  [--runs <openings, default 5>] [--hover <ms the pointer rests on the icon before
+//                                  the click; the page is built at the hover>]
 //
 // The app starts in demo mode (`--demo list`, no backend) with `CLAUDE_SWITCHER_POPOVER_BENCH=<file>`: it frees the
 // popover's webview and opens it `runs` times, writes the trace of each opening (core steps and page steps, ms since the
@@ -26,6 +27,7 @@ const outFile = path.resolve(opt("out", path.join(os.tmpdir(), "popover-bench.js
 const late = args.includes("--late");
 const gap = opt("gap");
 const runs = opt("runs");
+const hover = opt("hover");
 if (!app) {
   console.error("usage: popover.mjs --app <binary> [--out file.json] [--max-ms 1500] [--median-ms 700]");
   process.exit(2);
@@ -46,6 +48,7 @@ await new Promise((resolve, reject) => {
       ...process.env, CLAUDE_SWITCHER_POPOVER_BENCH: outFile, CLAUDE_SWITCHER_NO_UPDATE: "1",
       ...(late ? { CLAUDE_SWITCHER_POPOVER_EARLY: "0" } : {}), ...(gap ? { CLAUDE_SWITCHER_POPOVER_BENCH_GAP: gap } : {}),
       ...(runs ? { CLAUDE_SWITCHER_POPOVER_BENCH_RUNS: runs } : {}),
+      ...(hover ? { CLAUDE_SWITCHER_POPOVER_BENCH_HOVER: hover } : {}),
     },
   });
   const limit = 120_000 + Number(runs ?? 5) * 1000 * Number(gap ?? 0);
