@@ -54,6 +54,8 @@ body.welcome-body { justify-content: center; color: var(--text); }
    Nothing runs once it has played: no animation is left running behind a hidden window. */
 html.nobeak .beak { display: none; }
 html.live .stage { opacity: 0; will-change: transform, opacity; transform-origin: var(--origin, 50% 28px); }
+/* Not open (still loading, or closing): nothing in it can be clicked, even through a window already on screen. */
+html.live:not(.open) .stage { pointer-events: none; }
 html.live.open .stage { opacity: 1; animation: pop-in 190ms cubic-bezier(.25, 1.25, .5, 1) both; }
 html.live.closing .stage { opacity: 0; animation: pop-out 120ms cubic-bezier(.5, 0, .9, .6) both; }
 html.live.up.open .stage { animation: slide-in 200ms cubic-bezier(.1, .9, .2, 1) both; }

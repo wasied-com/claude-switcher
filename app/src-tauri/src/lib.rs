@@ -272,8 +272,14 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if window.label() == ui::POPOVER {
-                if let WindowEvent::Focused(false) = event {
-                    ui::popover_lost_focus(window.app_handle());
+                match event {
+                    WindowEvent::Focused(false) => ui::popover_lost_focus(window.app_handle()),
+                    // Alt+F4 on the popover: it closes like any other way, its webview kept for the next click.
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        ui::hide_popover(window.app_handle());
+                    }
+                    _ => {}
                 }
             }
         })

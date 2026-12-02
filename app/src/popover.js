@@ -76,7 +76,7 @@ async function demo(/** @type {string} */ name) {
     const marks = [...loadMarks(), ["rendered", wall()]];
     fontsReady().then(() => {
       marks.push(["fonts", wall()]);
-      return invoke("popover_ready", { height: Math.round(pop.getBoundingClientRect().height), marks });
+      return invoke("popover_ready", { height: pop.offsetHeight, marks });
     });
   }
   document.addEventListener("click", e => {
@@ -244,9 +244,14 @@ async function live() {
   setInterval(() => { if (document.visibilityState === "visible" && state.state === "list") render(); }, 30_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.state === "list") render(); });
 
+  // Opening and closing of a page already drawn: listened to before the core can send them (not waited for).
+  listen("popover-open", e => { if (state.state === "list") render(); playOpen(e.payload); });
+  listen("popover-close", () => { root.classList.remove("open"); root.classList.add("closing"); });
+
   await fontsReady();
   marks.push(["fonts", wall()]);
-  const height = () => Math.round(pop.getBoundingClientRect().height);
+  // Layout height, not the drawn one: a closing or opening scale must not shrink the window.
+  const height = () => pop.offsetHeight;
   let sent = height();
   const placement = await invoke("popover_ready", { height: sent, marks });
   // Nothing back: the page was built ahead of a click and waits hidden; `popover-open` plays it.
@@ -254,8 +259,6 @@ async function live() {
 
   // Everything else comes after the window is on screen.
   listen("state", e => apply(e.payload)).then(() => invoke("snapshot")).then(apply, () => {});
-  listen("popover-open", e => { if (state.state === "list") render(); playOpen(e.payload); });
-  listen("popover-close", () => { root.classList.remove("open"); root.classList.add("closing"); });
   // The card grows or shrinks with the list: the window follows.
   new ResizeObserver(() => {
     const h = height();

@@ -56,8 +56,9 @@ const FREE_AFTER: Duration = Duration::from_secs(60);
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 /// A page built when the pointer entered the icon is freed after this long without a click.
 const PREWARM_FREE: Duration = Duration::from_secs(20);
-/// The page plays its closing animation (120 ms) before the window is hidden.
-const CLOSE_ANIMATION: Duration = Duration::from_millis(130);
+/// The page plays its closing animation (120 ms, started one frame after the event reaches it) before the window is
+/// hidden.
+const CLOSE_ANIMATION: Duration = Duration::from_millis(200);
 /// An opening whose page has not drawn after this long is called off (its transparent window would hold the clicks).
 const OPENING_LIMIT: Duration = Duration::from_secs(10);
 
@@ -174,11 +175,12 @@ fn trace_end(app: &AppHandle) {
     let done = popover_ctl(app).trace.lock().expect("trace lock").take();
     let Some((t0, mut t)) = done else { return };
     t.steps.push(("shown".into(), t0.elapsed().as_secs_f64() * 1000.0));
-    if let Ok(dir) = app.path().app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(text) = serde_json::to_string_pretty(&t) {
+    // Written beside the opening, not on its way (the main thread answers the page first).
+    if let (Ok(dir), Ok(text)) = (app.path().app_data_dir(), serde_json::to_string_pretty(&t)) {
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("popover-trace.json"), text);
-        }
+        });
     }
     if let Ok(mut last) = popover_ctl(app).last.lock() {
         *last = Some(t);
@@ -401,16 +403,25 @@ fn place_and_show(app: &AppHandle, window: &WebviewWindow) -> Option<Placement> 
 /// after `OPENING_LIMIT`.
 fn watch_opening(app: &AppHandle) {
     stay_awake(app, true);
-    let generation = popover_ctl(app).generation.load(Ordering::SeqCst);
+    // A pending "free the webview" (of a page built ahead, or of an opening called off) must not free this one.
+    let generation = popover_ctl(app).generation.fetch_add(1, Ordering::SeqCst) + 1;
+    later(app, OPENING_LIMIT, generation, |app| {
+        cancel_opening(app);
+    });
+}
+
+/// Runs `f` on the main thread after `delay`, unless the popover was opened or closed meanwhile (`generation` moved
+/// on). The check is made on the main thread, right before `f`: nothing can open the popover in between.
+fn later(app: &AppHandle, delay: Duration, generation: u64, f: impl FnOnce(&AppHandle) + Send + 'static) {
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(OPENING_LIMIT);
-        if popover_ctl(&app).generation.load(Ordering::SeqCst) == generation {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                cancel_opening(&handle);
-            });
-        }
+        std::thread::sleep(delay);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if popover_ctl(&handle).generation.load(Ordering::SeqCst) == generation {
+                f(&handle);
+            }
+        });
     });
 }
 
@@ -436,16 +447,10 @@ fn cancel_opening(app: &AppHandle) -> bool {
 
 /// Frees the popover's webview after `after`, unless it was opened (or closed again) meanwhile.
 fn free_later(app: &AppHandle, generation: u64, after: Duration) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(after);
-        let ctl = popover_ctl(&app);
-        if ctl.generation.load(Ordering::SeqCst) != generation {
-            return;
-        }
+    later(app, after, generation, |app| {
         if let Some(window) = app.get_webview_window(POPOVER) {
             if !window.is_visible().unwrap_or(true) {
-                ctl.ready.store(false, Ordering::SeqCst);
+                popover_ctl(app).ready.store(false, Ordering::SeqCst);
                 let _ = window.destroy();
             }
         }
@@ -455,6 +460,13 @@ fn free_later(app: &AppHandle, generation: u64, after: Duration) {
 /// Opens the popover (from the icon, the shortcut, a second launch, the notification).
 pub fn show_popover(app: &AppHandle) {
     let ctl = popover_ctl(app);
+    // Already on screen (a second launch, the notification): brought forward, the opening is not replayed.
+    if ctl.open.load(Ordering::SeqCst) {
+        if let Some(window) = app.get_webview_window(POPOVER) {
+            let _ = window.set_focus();
+            return;
+        }
+    }
     // The icon answers the click at once, even while a freed page is rebuilt.
     crate::tray::set_highlighted(app, true);
     match app.get_webview_window(POPOVER) {
@@ -517,8 +529,19 @@ pub fn popover_ready(app: &AppHandle, card_h: Option<f64>, marks: Vec<(String, f
     if !ctl.want.swap(false, Ordering::SeqCst) {
         return None;
     }
-    let window = app.get_webview_window(POPOVER)?;
+    let Some(window) = app.get_webview_window(POPOVER) else {
+        // The window went away meanwhile: the opening ends here.
+        *ctl.trace.lock().expect("trace lock") = None;
+        stay_awake(app, false);
+        crate::tray::set_highlighted(app, false);
+        return None;
+    };
     place_and_show(app, &window)
+}
+
+/// The popover is on screen, as the person sees it (the command line capture waits for it).
+pub fn is_open(app: &AppHandle) -> bool {
+    popover_ctl(app).open.load(Ordering::SeqCst)
 }
 
 /// The card changed height while open (the list grew or shrank): the window follows, its anchored edge stays.
@@ -538,7 +561,8 @@ pub fn toggle_popover(app: &AppHandle, anchor: Option<Rect>) {
     if anchor.is_some() {
         *ctl.anchor.lock().expect("anchor lock") = anchor;
     }
-    if ctl.open.load(Ordering::SeqCst) {
+    // Open, or opening (its page still loading): a click on the icon closes it, or calls it off.
+    if ctl.open.load(Ordering::SeqCst) || ctl.want.load(Ordering::SeqCst) {
         hide_popover(app);
         return;
     }
@@ -572,17 +596,11 @@ pub fn hide_popover(app: &AppHandle) {
     crate::tray::set_highlighted(app, false);
     let _ = window.emit_to(POPOVER, "popover-close", ());
     let generation = ctl.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(CLOSE_ANIMATION);
-        let ctl = popover_ctl(&app);
-        if ctl.generation.load(Ordering::SeqCst) != generation {
-            return;
-        }
+    later(app, CLOSE_ANIMATION, generation, move |app| {
         if let Some(window) = app.get_webview_window(POPOVER) {
             let _ = window.hide();
         }
-        free_later(&app, generation, FREE_AFTER.saturating_sub(CLOSE_ANIMATION));
+        free_later(app, generation, FREE_AFTER.saturating_sub(CLOSE_ANIMATION));
     });
 }
 

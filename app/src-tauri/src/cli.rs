@@ -288,8 +288,8 @@ fn execute(app: &AppHandle, command: &Command, note: &dyn Fn(&str)) -> Result<Va
         Command::CapturePopover { file } => {
             ui::show_popover(app);
             let window = loop_until(Duration::from_secs(15), || {
-                app.get_webview_window(ui::POPOVER)
-                    .filter(|w| w.is_visible().unwrap_or(false))
+                // Open as the person sees it: on macOS the window is on screen, transparent, while its page loads.
+                app.get_webview_window(ui::POPOVER).filter(|_| ui::is_open(app))
             })
             .ok_or("the popover did not open")?;
             note("popover visible");
