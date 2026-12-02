@@ -71,7 +71,7 @@ if ($Mode -eq 'minimized') {
                 Log 'restored'
             }
         })
-    $form.Add_Activated({ if ($script:wasRestored) { Log 'activated after restore' } })
+    $form.Add_Activated({ if ($script:wasRestored) { Log 'activated after restore' } else { Log 'activated while minimized' } })
     $cookies.Visible = $false; $start.Visible = $false
 }
 

@@ -84,6 +84,7 @@ try {
     $r = Invoke-Login @('-Phase', 'email', '-Email', 'someone@example.test', '-Budget', '100')
     Check ($r.Code -eq 0 -and $r.Last -eq 'RESULT SENT') 'a minimized window: phase email ends with RESULT SENT'
     $events = @(Get-Content -LiteralPath $fx.Out)
+    Write-Output ('fixture events: ' + ($events -join ' | '))
     Check ($events -contains 'restored') 'the minimized window was restored'
     Check (-not ($events -contains 'activated after restore')) 'the restored window was not activated'
     Check ($events -contains 'email=someone@example.test') 'a minimized window: the address reached the field'

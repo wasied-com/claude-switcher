@@ -108,8 +108,10 @@ function Set-Topmost { param([bool]$on)
 function Restore-Minimized {
     foreach ($w in @(Get-AppWindows)) {
         if ([LoginNative]::IsIconic($w.H)) {
+            $fg = [LoginNative]::GetForegroundWindow()
             [void][LoginNative]::ShowWindow($w.H, 4)
-            Say ('window was minimized, restored without activation: ' + $w.T)
+            $moved = if ([LoginNative]::GetForegroundWindow() -eq $fg) { 'foreground kept' } else { 'foreground moved' }
+            Say ('window was minimized, restored without activation (' + $moved + '): ' + $w.T)
         }
     }
 }
