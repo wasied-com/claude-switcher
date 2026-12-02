@@ -57,8 +57,9 @@ export const GLYPH_MOVE = 0.25;
  * with the OS's text engine). pixelmatch tells anti-aliasing apart on large text but not on a 16-point letter whose
  * hinting snaps a bar to another row: so each glyph (a run of columns holding ink on either side) is measured, and
  * when its ink centroid has moved less than GLYPH_MOVE pixel and its ink weighs the same (within 5 %), its remaining
- * differing pixels that a 1-pixel neighbour of the other image explains are glyph smoothing (yellow). A glyph that
- * moved, grew or changed weight keeps every gap red, and is listed in `moved`.
+ * differing pixels that a sub-pixel displacement explains (within the range of the other image's 3x3 neighbourhood)
+ * are glyph smoothing (yellow). A glyph that moved, grew or changed weight keeps every gap red, and is listed in
+ * `moved`.
  * @returns {ReturnType<typeof compare> & {moved: string[]}}
  */
 export function compareGlyphs(reference, actual) {
@@ -94,13 +95,18 @@ export function compareGlyphs(reference, actual) {
       for (let x = x0; x <= x1; x++) {
         const i = (y * width + x) * 4;
         if (!(r.diff.data[i] === 230 && r.diff.data[i + 1] === 0 && r.diff.data[i + 2] === 0)) continue;
+        // Explained by a sub-pixel displacement: the value lies within the range of the other image's 3x3
+        // neighbourhood (an edge drawn a fraction of a pixel away is a blend of its neighbours), give or take 10 %.
         const explained = (from, to) => {
+          let lo = Infinity, hi = -Infinity;
           for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
             const nx = x + dx, ny = y + dy;
             if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-            if (Math.abs(lum(from, i) - lum(to, (ny * width + nx) * 4)) <= 0.1 * 255) return true;
+            const v = lum(to, (ny * width + nx) * 4);
+            lo = Math.min(lo, v); hi = Math.max(hi, v);
           }
-          return false;
+          const v = lum(from, i);
+          return v >= lo - 0.1 * 255 && v <= hi + 0.1 * 255;
         };
         if (explained(reference, actual) && explained(actual, reference)) {
           r.diff.data.set([255, 196, 0], i);
