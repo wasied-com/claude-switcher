@@ -210,7 +210,11 @@ fn execute(app: &AppHandle, command: &Command, note: &dyn Fn(&str)) -> Result<Va
             Ok(json!({"locked": m.locked, "accounts": m.accounts.len(), "token_saved": !m.locked}))
         }
         Command::ImportBackups { roots } => {
-            let roots = if roots.is_empty() { default_backup_roots() } else { roots.clone() };
+            let roots = if roots.is_empty() {
+                default_backup_roots()
+            } else {
+                roots.clone()
+            };
             note("importing");
             let summary = st.engine.import_backups(&roots)?;
             note("imported");
@@ -265,7 +269,9 @@ mod tests {
     fn each_flag_gives_its_command() {
         assert_eq!(
             parse(&args(&["--enroll-file", "C:\\t\\pw"])),
-            Some(Command::Enroll { file: PathBuf::from("C:\\t\\pw") })
+            Some(Command::Enroll {
+                file: PathBuf::from("C:\\t\\pw")
+            })
         );
         assert_eq!(
             parse(&args(&["--switch-to", "abc"])),
@@ -274,7 +280,9 @@ mod tests {
         assert_eq!(parse(&args(&["--state"])), Some(Command::State));
         assert_eq!(
             parse(&args(&["--import-backups", "--root", "a", "--root", "b"])),
-            Some(Command::ImportBackups { roots: vec!["a".into(), "b".into()] })
+            Some(Command::ImportBackups {
+                roots: vec!["a".into(), "b".into()]
+            })
         );
         assert_eq!(
             parse(&args(&["--import-backups"])),
@@ -314,7 +322,9 @@ mod tests {
     #[test]
     fn default_roots_name_the_current_and_the_old_folder() {
         let roots = default_backup_roots();
-        assert!(roots.iter().any(|r| r.ends_with("claude-desktop-account/backups") || r.ends_with("claude-desktop-account\\backups")));
+        assert!(roots
+            .iter()
+            .any(|r| r.ends_with("claude-desktop-account/backups") || r.ends_with("claude-desktop-account\\backups")));
         assert!(roots.iter().any(|r| r.to_string_lossy().contains("sauvegardes")));
     }
 }
