@@ -60,7 +60,8 @@ route("POST", "/v1/devices", async (request, env, ctx) => {
 route("GET", "/v1/accounts", async (request, env) => {
   const now = Date.now();
   await authenticateDevice(env, request, now);
-  return json(200, await listAccounts(env, now));
+  const includeStopped = new URL(request.url).searchParams.get("include_stopped") === "1";
+  return json(200, await listAccounts(env, now, includeStopped));
 });
 
 route("POST", "/v1/login-requests", async (request, env) => {

@@ -5,6 +5,9 @@ import { HttpError, MINUTE, iso, parseInstant, str } from "./util";
 export const STALE_AFTER_MS = 15 * MINUTE;
 const HUES = [18, 222, 272, 190, 332, 42, 150, 300]; // palette of the mockup, then extra hues; assigned once per account
 const MAX_ACCOUNTS = 50;
+// Statuses of an account whose subscription runs (or is not known): only these are served to the clients.
+// Anything else (canceled, unpaid, incomplete_expired, paused, ...) is hidden, so installed apps need no update.
+export const SERVED_STATUSES = ["active", "trialing", "past_due", "unknown", ""] as const;
 
 interface AccountRow {
   id: string;
@@ -43,10 +46,13 @@ export function initialsFor(rows: Pick<AccountRow, "id" | "label">[]): Map<strin
   return out;
 }
 
-export async function listAccounts(env: Env, now: number) {
-  const { results } = await env.DB.prepare(
+/** Stopped accounts (any status outside SERVED_STATUSES) are left out unless the client asks (`?include_stopped=1`, for clients that show them greyed). */
+export async function listAccounts(env: Env, now: number, includeStopped = false) {
+  const { results: all } = await env.DB.prepare(
     "SELECT id, email, label, color_hue, weekly_pct, weekly_resets_at, fetched_at, subscription_status FROM accounts ORDER BY sort_order, email",
   ).all<AccountRow>();
+  const served: readonly string[] = SERVED_STATUSES;
+  const results = includeStopped ? all : all.filter((r) => served.includes(r.subscription_status));
   const initials = initialsFor(results);
   return {
     generated_at: iso(now),

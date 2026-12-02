@@ -79,15 +79,30 @@ describe("PUT /v1/internal/quota", () => {
 
 describe("subscription_status", () => {
   const statusOf = async (token: string, id: string) =>
-    (await call("GET", "/v1/accounts", { token })).body.accounts.find((a: any) => a.id === id).subscription_status;
+    (await call("GET", "/v1/accounts?include_stopped=1", { token })).body.accounts.find((a: any) => a.id === id).subscription_status;
+
+  it("a stopped account is left out unless include_stopped=1; unknown and past_due stay", async () => {
+    const body = quotaBody();
+    body.accounts[0] = { ...body.accounts[0]!, subscription_status: "canceled" } as any;
+    body.accounts[1] = { ...body.accounts[1]!, subscription_status: "past_due" } as any;
+    expect((await putQuota(body)).status).toBe(200);
+    const d = await enroll();
+    const ids = async (path: string) => (await call("GET", path, { token: d.token })).body.accounts.map((a: any) => a.id);
+    const plain = await ids("/v1/accounts");
+    expect(plain).not.toContain(UUIDS.a);
+    expect(plain).toContain(UUIDS.b);
+    expect(plain).toContain(UUIDS.c);
+    expect(await ids("/v1/accounts?include_stopped=1")).toContain(UUIDS.a);
+    expect(await statusOf(d.token, UUIDS.a)).toBe("canceled");
+  });
 
   it("is stored as published, lowercased, and shown by GET /v1/accounts", async () => {
     const body = quotaBody();
-    body.accounts[0] = { ...body.accounts[0]!, subscription_status: "canceled" } as any;
+    body.accounts[0] = { ...body.accounts[0]!, subscription_status: "trialing" } as any;
     body.accounts[1] = { ...body.accounts[1]!, subscription_status: "Past_Due" } as any;
     expect((await putQuota(body)).status).toBe(200);
     const d = await enroll();
-    expect(await statusOf(d.token, UUIDS.a)).toBe("canceled");
+    expect(await statusOf(d.token, UUIDS.a)).toBe("trialing");
     expect(await statusOf(d.token, UUIDS.b)).toBe("past_due");
     expect(await statusOf(d.token, UUIDS.c)).toBe("unknown"); // absent on a new row
   });
@@ -111,11 +126,33 @@ describe("subscription_status", () => {
     await putQuota(quotaBody());
     expect(await statusOf(d.token, UUIDS.a)).toBe("unknown");
     const older = quotaBody({}, Date.now() - 3_600_000);
-    older.accounts[0] = { ...older.accounts[0]!, weekly_pct: 1, subscription_status: "canceled" } as any;
+    older.accounts[0] = { ...older.accounts[0]!, weekly_pct: 1, subscription_status: "trialing" } as any;
     await putQuota(older);
     const a = (await call("GET", "/v1/accounts", { token: d.token })).body.accounts.find((x: any) => x.id === UUIDS.a);
     expect(a.weekly_pct).toBe(100); // the older usage is still ignored
-    expect(a.subscription_status).toBe("canceled");
+    expect(a.subscription_status).toBe("trialing");
+  });
+});
+
+describe("stopped subscriptions are hidden from GET /v1/accounts", () => {
+  it("serves active, trialing, past_due and unknown accounts, never a stopped one", async () => {
+    const statuses = ["canceled", "unpaid", "incomplete_expired", "paused", "active", "trialing", "past_due", undefined];
+    const accounts = statuses.map((status, i) => ({
+      id: "0000000" + i + "-0000-4000-8000-000000000000",
+      email: "acct" + i + "@example.com",
+      weekly_pct: 10,
+      ...(status ? { subscription_status: status } : {}),
+    }));
+    expect((await putQuota({ accounts })).status).toBe(200);
+    const d = await enroll();
+    const list = (await call("GET", "/v1/accounts", { token: d.token })).body.accounts;
+    expect(list.map((a: any) => a.email)).toEqual(["acct4@example.com", "acct5@example.com", "acct6@example.com", "acct7@example.com"]);
+    expect(list.map((a: any) => a.subscription_status)).toEqual(["active", "trialing", "past_due", "unknown"]);
+    // the account comes back as soon as the publisher reports a running subscription again
+    accounts[0] = { ...accounts[0]!, subscription_status: "active" } as any;
+    await putQuota({ accounts });
+    const again = (await call("GET", "/v1/accounts", { token: d.token })).body.accounts;
+    expect(again.map((a: any) => a.email)).toContain("acct0@example.com");
   });
 });
 
