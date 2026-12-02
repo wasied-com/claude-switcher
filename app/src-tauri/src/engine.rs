@@ -79,6 +79,30 @@ pub trait Engine: Send + Sync + 'static {
         codes: &dyn CodeSource,
         progress: &dyn Fn(Progress),
     ) -> Result<(), SwitchError>;
+    /// Saved sessions of this computer.
+    fn saved_sessions(&self) -> Vec<SavedSession> {
+        Vec::new()
+    }
+    /// Imports the most recent backup of each account found under `roots` (backups of the `claude-account-switch` skill).
+    fn import_backups(&self, _roots: &[PathBuf]) -> Result<ImportSummary, String> {
+        Err("not supported here".into())
+    }
+}
+
+/// A session copy kept on this computer.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SavedSession {
+    pub account: String,
+    pub saved_at: Option<u64>,
+    pub readable: bool,
+}
+
+/// What an import of backups did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ImportSummary {
+    pub imported: Vec<String>,
+    pub kept_newer: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 /// Stand-in engine: plays the steps with the mockup's timings, touches nothing on the computer.
@@ -388,6 +412,40 @@ impl Engine for SessionEngine {
             }
         }
         self.run_login(id, target, codes, progress)
+    }
+
+    fn saved_sessions(&self) -> Vec<SavedSession> {
+        self.with_switcher(|s| s.vault().list())
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|i| SavedSession {
+                account: i.account.to_string(),
+                saved_at: i.saved_at,
+                readable: i.readable,
+            })
+            .collect()
+    }
+
+    fn import_backups(&self, roots: &[PathBuf]) -> Result<ImportSummary, String> {
+        let report = self
+            .with_switcher(|s| s.vault().import_backups_root(roots))
+            .map_err(|e| e.message())?
+            .map_err(|e| e.to_string())?;
+        let mut out = ImportSummary::default();
+        for o in report.outcomes {
+            match o {
+                claude_session::ImportOutcome::Imported { account, .. } => out.imported.push(account.to_string()),
+                claude_session::ImportOutcome::KeptNewer { account } => out.kept_newer.push(account.to_string()),
+            }
+        }
+        out.skipped = report
+            .skipped
+            .into_iter()
+            .map(|(p, why)| format!("{}: {why}", p.display()))
+            .collect();
+        Ok(out)
     }
 }
 

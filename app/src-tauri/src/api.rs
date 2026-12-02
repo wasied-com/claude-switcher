@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Account, AccountsResponse};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The production backend (public address: every call needs the password-protected device token).
+const DEFAULT_BASE: &str = "https://claude-switcher-api.wasied-rmid.workers.dev";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
@@ -120,7 +122,8 @@ impl Api {
         }
     }
 
-    /// Address of the backend from the environment, the build or the config file; `None` = demo data.
+    /// Address of the backend from the environment, the build or the config file, else the production one.
+    /// Demo and parity modes never call this (they pass no address: demo data).
     pub fn configured_base(config_dir: Option<&Path>) -> Option<String> {
         let runtime = std::env::var("CLAUDE_SWITCHER_API").ok();
         let built = option_env!("CLAUDE_SWITCHER_API").map(str::to_owned);
@@ -132,6 +135,7 @@ impl Api {
         runtime
             .or(built)
             .or(file)
+            .or_else(|| Some(DEFAULT_BASE.to_owned()))
             .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
     }
 

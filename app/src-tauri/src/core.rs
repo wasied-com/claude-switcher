@@ -258,16 +258,42 @@ fn set_op(app: &AppHandle, op: Op) {
     publish(app);
 }
 
-/// Starts the switch to `id`, in the background. Ignored while another switch runs.
-pub fn switch(app: &AppHandle, id: &str) {
+/// Why a switch did not start.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    Busy,
+    Locked,
+    AlreadyActive,
+    UnknownAccount,
+}
+
+impl Refused {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Refused::Busy => "another switch is running",
+            Refused::Locked => "the app is locked (no device token)",
+            Refused::AlreadyActive => "this account is already the active one",
+            Refused::UnknownAccount => "this account is not in the list of the backend",
+        }
+    }
+}
+
+/// Puts the model in the "switching" state for `id`; the account to switch to.
+fn begin_switch(app: &AppHandle, id: &str) -> Result<Account, Refused> {
     let st = state(app);
     let target = {
         let mut m = st.model.lock().expect("model lock");
-        if m.op.busy() || m.locked || m.active.as_deref() == Some(id) {
-            return;
+        if m.op.busy() {
+            return Err(Refused::Busy);
+        }
+        if m.locked {
+            return Err(Refused::Locked);
+        }
+        if m.active.as_deref() == Some(id) {
+            return Err(Refused::AlreadyActive);
         }
         let Some(target) = m.accounts.iter().find(|a| a.id == id).cloned() else {
-            return;
+            return Err(Refused::UnknownAccount);
         };
         m.op = if st.engine.has_session(id) {
             Op::Switching { target: id.to_owned() }
@@ -282,56 +308,85 @@ pub fn switch(app: &AppHandle, id: &str) {
     };
     publish(app);
     ui::close_toast(app);
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let st = state(&app);
-        let codes = BackendCodes {
-            app: app.clone(),
-            account_id: target.id.clone(),
-        };
-        let id = target.id.clone();
-        let on_progress = |p: Progress| {
-            let op = match p {
-                Progress::Restarting => Op::Switching { target: id.clone() },
-                Progress::FirstLogin { left_secs, percent } => Op::FirstLogin {
+    Ok(target)
+}
+
+/// Runs the switch begun by `begin_switch` (blocking) and leaves the model in its end state. `trace` is told each step.
+fn perform_switch(app: &AppHandle, target: &Account, trace: &dyn Fn(&str)) -> Result<(), String> {
+    let st = state(app);
+    let codes = BackendCodes {
+        app: app.clone(),
+        account_id: target.id.clone(),
+    };
+    let id = target.id.clone();
+    let on_progress = |p: Progress| {
+        let op = match p {
+            Progress::Restarting => {
+                trace("restarting");
+                Op::Switching { target: id.clone() }
+            }
+            Progress::FirstLogin { left_secs, percent } => {
+                trace(&format!("first-login {percent}%"));
+                Op::FirstLogin {
                     target: id.clone(),
                     left: left_secs,
                     progress: percent,
-                },
-            };
-            set_op(&app, op);
-        };
-        match st.engine.switch_to(&target, &codes, &on_progress) {
-            Ok(()) => {
-                if let Ok(mut m) = st.model.lock() {
-                    m.active = Some(id.clone());
-                    m.op = Op::Success { target: id.clone() };
                 }
-                if let Ok(mut w) = st.warned.lock() {
-                    *w = None;
-                }
-                publish(&app);
-                // The check mark stays 1.3 s, then the list (mockup timing).
-                std::thread::sleep(Duration::from_millis(1300));
-                let back = st
-                    .model
-                    .lock()
-                    .map(|m| m.op == Op::Success { target: id.clone() })
-                    .unwrap_or(false);
-                if back {
-                    set_op(&app, Op::Idle);
-                }
-                warn_if_full(&app);
             }
-            Err(e) => set_op(
-                &app,
+        };
+        set_op(app, op);
+    };
+    match st.engine.switch_to(target, &codes, &on_progress) {
+        Ok(()) => {
+            trace("switched");
+            if let Ok(mut m) = st.model.lock() {
+                m.active = Some(id.clone());
+                m.op = Op::Success { target: id.clone() };
+            }
+            if let Ok(mut w) = st.warned.lock() {
+                *w = None;
+            }
+            publish(app);
+            // The check mark stays 1.3 s, then the list (mockup timing).
+            std::thread::sleep(Duration::from_millis(1300));
+            let back = st
+                .model
+                .lock()
+                .map(|m| m.op == Op::Success { target: id.clone() })
+                .unwrap_or(false);
+            if back {
+                set_op(app, Op::Idle);
+            }
+            warn_if_full(app);
+            Ok(())
+        }
+        Err(e) => {
+            let message = e.message();
+            set_op(
+                app,
                 Op::Error {
                     target: id,
-                    message: e.message(),
+                    message: message.clone(),
                 },
-            ),
+            );
+            Err(message)
         }
+    }
+}
+
+/// Starts the switch to `id`, in the background. Ignored while another switch runs.
+pub fn switch(app: &AppHandle, id: &str) {
+    let Ok(target) = begin_switch(app, id) else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = perform_switch(&app, &target, &|_| {});
     });
+}
+
+/// The same switch, run to its end on the calling thread (command line: `--switch-to`).
+pub fn switch_blocking(app: &AppHandle, id: &str, trace: &dyn Fn(&str)) -> Result<(), String> {
+    let target = begin_switch(app, id).map_err(|r| r.message().to_owned())?;
+    perform_switch(app, &target, trace)
 }
 
 /// "Réessayer": the same switch again.

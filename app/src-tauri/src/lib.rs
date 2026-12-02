@@ -9,8 +9,10 @@
 //!
 //! Command line (development and checks): `--demo <list|switching|success|password|first-login|error|tray|notification>`
 //! `[--theme light|dark]`, `--parity <dir>` (captures every mockup state, then quits), `--fixture <file.json>`.
+//! Commands for the running instance (tests, deployment; report in `last-command.json`): see `cli`.
 
 mod api;
+mod cli;
 mod commands;
 mod core;
 mod engine;
@@ -204,6 +206,9 @@ fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
     if !cfg!(debug_assertions) {
         updates::start(app.clone());
     }
+    // A command line command of THIS launch (the first instance): run it once the app is up.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    cli::dispatch(app, &args);
     Ok(())
 }
 
@@ -223,8 +228,11 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     // A second launch opens the popover of the running one. Not in parity mode: the bench may run next to the app.
     if !matches!(launch.mode, Mode::Parity { .. }) {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            ui::show_popover(app)
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // A command line command is run by this instance; any other second launch opens the popover.
+            if !cli::dispatch(app, argv.get(1..).unwrap_or_default()) {
+                ui::show_popover(app)
+            }
         }));
     }
     if launch.mode == Mode::Live {
