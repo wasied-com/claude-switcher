@@ -15,6 +15,19 @@ export const invoke = (/** @type {string} */ cmd, /** @type {any} */ args) =>
 export const listen = (/** @type {string} */ name, /** @type {(e: any) => void} */ fn) =>
   tauri ? tauri.event.listen(name, fn) : Promise.resolve(() => {});
 
+/**
+ * Puts markup into an element. The app's content security policy (`style-src 'self'`) drops the `style` attributes
+ * of parsed markup, which the mockup's markup relies on (avatar hue, quota bar width, icon size): they are applied
+ * again through the CSSOM, which the policy allows, so the markup stays the mockup's own.
+ */
+export function setHTML(/** @type {Element} */ el, /** @type {string} */ html) {
+  el.innerHTML = html;
+  for (const node of el.querySelectorAll("[style]")) {
+    const css = node.getAttribute("style") ?? "";
+    /** @type {any} */ (node).style.cssText = css;
+  }
+}
+
 /** Escapes text coming from the backend before it goes into markup. */
 export function esc(/** @type {any} */ s) {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);

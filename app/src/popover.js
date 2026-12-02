@@ -3,7 +3,7 @@
 // Three modes: live (driven by the Rust core), demo (`?demo=<state>`, fixed data, plays the switch like the mockup)
 // and parity (`?parity`, renders every state of the mockup one after the other and asks the core to capture them).
 import {
-  applyTheme, fontsReady, freezeAnimations, invoke, listen, notifHTML, popHTML, settled, tauri, toView,
+  applyTheme, fontsReady, freezeAnimations, invoke, listen, notifHTML, popHTML, setHTML, settled, tauri, toView,
 } from "./common.js";
 
 const params = new URLSearchParams(location.search);
@@ -33,7 +33,7 @@ let frozenNow = null;
 const now = () => frozenNow ?? new Date();
 
 function render() {
-  pop.innerHTML = popHTML(state, accounts, now());
+  setHTML(pop, popHTML(state, accounts, now()));
 }
 
 async function fixture() {
@@ -89,18 +89,18 @@ async function parity() {
   for (const theme of ["light", "dark"]) {
     applyTheme(theme);
     stage.className = "stage";
-    stage.innerHTML = `<div class="pop" id="pop"></div>`;
+    setHTML(stage, `<div class="pop" id="pop"></div>`);
     const card = /** @type {HTMLElement} */ (stage.firstElementChild);
     for (const { shot, make } of Object.values(SCREENS)) {
       state = make(fx.scenario);
-      card.innerHTML = popHTML(state, accounts, now());
+      setHTML(card, popHTML(state, accounts, now()));
       await settled();
       await invoke("parity_capture", { name: `${theme}-${shot}` });
     }
     const full = byId(fx.scenario.active), free = byId(fx.scenario.target);
     for (const [kind, suffix] of /** @type {const} */ ([["mac", "mac"], ["win", "windows"]])) {
       stage.className = "stage wall";
-      stage.innerHTML = notifHTML(kind, full?.local ?? "", free?.local ?? "", free?.used ?? 0);
+      setHTML(stage, notifHTML(kind, full?.local ?? "", free?.local ?? "", free?.used ?? 0));
       await settled();
       await invoke("parity_capture", { name: `${theme}-8-notif-${suffix}` });
     }
@@ -157,7 +157,7 @@ async function live() {
     form.querySelector(".lock-err")?.remove();
     field.classList.remove("bad");
     field.disabled = button.disabled = true;
-    button.innerHTML = `<svg class="spin" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-opacity=".18" stroke-width="2"/><path d="M16 9a7 7 0 0 0-7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+    setHTML(button, `<svg class="spin" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-opacity=".18" stroke-width="2"/><path d="M16 9a7 7 0 0 0-7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`);
     try {
       await invoke("unlock", { password: field.value });
     } catch (err) {

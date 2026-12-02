@@ -1,7 +1,7 @@
 // @ts-check
 // The "account full" notification, drawn as in the mockup (macOS banner or Windows toast), in its own window: the
 // Basculer button works the same way on both systems. Parameters come in the query string, set by the core.
-import { applyTheme, fontsReady, invoke, isMac, notifHTML } from "./common.js";
+import { applyTheme, fontsReady, invoke, isMac, notifHTML, setHTML } from "./common.js";
 
 const q = new URLSearchParams(location.search);
 const box = /** @type {HTMLElement} */ (document.getElementById("toast"));
@@ -11,7 +11,7 @@ const STAY_MS = 10_000;
 
 applyTheme(q.get("theme"));
 box.className = "stage";
-box.innerHTML = notifHTML(kind, q.get("full") ?? "", q.get("free") ?? "", Number(q.get("pct") ?? 0));
+setHTML(box, notifHTML(kind, q.get("full") ?? "", q.get("free") ?? "", Number(q.get("pct") ?? 0)));
 
 let timer = setTimeout(() => invoke("toast_close"), STAY_MS);
 const card = /** @type {HTMLElement} */ (box.firstElementChild);
