@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
-const source = fs.readFileSync(path.join(here, "../../src/popover.js"), "utf8");
+const source = fs.readFileSync(path.join(here, "../../src/popover.js"), "utf8").replace(/\r\n/g, "\n");
 
 function liveUntilReady() {
   const start = source.indexOf("async function live()");
