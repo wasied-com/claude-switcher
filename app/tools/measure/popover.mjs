@@ -2,10 +2,11 @@
 // (the case of every click after a minute of rest).
 //
 //   node tools/measure/popover.mjs --app <app binary> [--out <file.json>] [--max-ms 1500] [--median-ms 700]
-//                                  [--early] [--gap <seconds between the freeing and the opening, default 1.5>]
+//                                  [--late] [--gap <seconds between the freeing and the opening, default 1.5>]
+//                                  [--runs <openings, default 5>]
 //
 // The app starts in demo mode (`--demo list`, no backend) with `CLAUDE_SWITCHER_POPOVER_BENCH=<file>`: it frees the
-// popover's webview and opens it 5 times, writes the trace of each opening (core steps and page steps, ms since the
+// popover's webview and opens it `runs` times, writes the trace of each opening (core steps and page steps, ms since the
 // click) and quits. Exit 1 when an opening did not finish, or when the slowest or the median opening misses its bound.
 // The bounds are wide for the CI's virtual machines; the real figures come from the person's computer
 // (`popover-trace.json` in the data folder of the app, one per opening).
@@ -20,9 +21,11 @@ const app = opt("app");
 const maxMs = Number(opt("max-ms", 1500));
 const medianMs = Number(opt("median-ms", 700));
 const outFile = path.resolve(opt("out", path.join(os.tmpdir(), "popover-bench.json")));
-// `--early`: the macOS window is on screen while its page loads (CLAUDE_SWITCHER_POPOVER_EARLY=1), for comparison.
-const early = args.includes("--early");
+// `--late`: the macOS window stays hidden until its page has drawn (CLAUDE_SWITCHER_POPOVER_EARLY=0), the way of
+// 0.1.8 and before, for comparison; by default it is on screen (transparent) while its page loads.
+const late = args.includes("--late");
 const gap = opt("gap");
+const runs = opt("runs");
 if (!app) {
   console.error("usage: popover.mjs --app <binary> [--out file.json] [--max-ms 1500] [--median-ms 700]");
   process.exit(2);
@@ -41,10 +44,11 @@ await new Promise((resolve, reject) => {
     stdio: "inherit",
     env: {
       ...process.env, CLAUDE_SWITCHER_POPOVER_BENCH: outFile, CLAUDE_SWITCHER_NO_UPDATE: "1",
-      ...(early ? { CLAUDE_SWITCHER_POPOVER_EARLY: "1" } : {}), ...(gap ? { CLAUDE_SWITCHER_POPOVER_BENCH_GAP: gap } : {}),
+      ...(late ? { CLAUDE_SWITCHER_POPOVER_EARLY: "0" } : {}), ...(gap ? { CLAUDE_SWITCHER_POPOVER_BENCH_GAP: gap } : {}),
+      ...(runs ? { CLAUDE_SWITCHER_POPOVER_BENCH_RUNS: runs } : {}),
     },
   });
-  const limit = 120_000 + 5 * 1000 * Number(gap ?? 0);
+  const limit = 120_000 + Number(runs ?? 5) * 1000 * Number(gap ?? 0);
   const timer = setTimeout(() => { child.kill(); reject(new Error(`the bench did not finish within ${limit / 1000} s`)); }, limit);
   child.on("exit", () => { clearTimeout(timer); resolve(undefined); });
   child.on("error", reject);
@@ -53,7 +57,7 @@ await new Promise((resolve, reject) => {
 const traces = JSON.parse(fs.readFileSync(outFile, "utf8"));
 const shown = traces.map(t => t?.steps?.find(s => s[0] === "shown")?.[1] ?? null);
 for (const [i, t] of traces.entries()) {
-  const steps = (t?.steps ?? []).map(([n, ms]) => `${n} ${Math.round(ms)}`).join(", ");
+  const steps = [...(t?.steps ?? [])].sort((a, b) => a[1] - b[1]).map(([n, ms]) => `${n} ${Math.round(ms)}`).join(", ");
   console.log(`opening ${i + 1}${t?.cold ? " (cold)" : ""}: ${shown[i] === null ? "NOT SHOWN" : `${Math.round(shown[i])} ms`}  [${steps}]`);
 }
 const done = shown.filter(v => v !== null).sort((a, b) => a - b);

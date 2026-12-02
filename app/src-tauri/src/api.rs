@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Account, AccountsResponse};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Accounts with their subscription status, stopped ones included (the backend leaves them out otherwise).
+const ACCOUNTS_PATH: &str = "/v1/accounts?include_stopped=1";
 /// The production backend (public address: every call needs the password-protected device token).
 const DEFAULT_BASE: &str = "https://claude-switcher-api.wasied-rmid.workers.dev";
 
@@ -183,9 +185,10 @@ impl Api {
             .map_err(|e| ApiError::Network(e.to_string()))
     }
 
-    /// `GET /v1/accounts`.
+    /// `GET /v1/accounts?include_stopped=1`: the backend hides stopped subscriptions from older apps; this one asks for
+    /// them to list them apart, greyed and never suggested (`Account::is_stopped`).
     pub async fn accounts(&self, token: &str) -> Result<AccountsResponse, ApiError> {
-        let Some(url) = self.url("/v1/accounts") else {
+        let Some(url) = self.url(ACCOUNTS_PATH) else {
             return Ok(demo_accounts(&demo_fixture()));
         };
         let res = self.http.get(url).bearer_auth(token).send().await;
@@ -245,6 +248,15 @@ fn demo_accounts(fixture: &Fixture) -> AccountsResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_accounts_request_asks_for_stopped_subscriptions() {
+        assert!(ACCOUNTS_PATH.starts_with("/v1/accounts?"));
+        assert!(
+            ACCOUNTS_PATH.contains("include_stopped=1"),
+            "without it the backend hides them and the popover cannot list them apart"
+        );
+    }
 
     #[test]
     fn the_demo_fixture_parses() {

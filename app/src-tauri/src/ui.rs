@@ -7,6 +7,10 @@
 //! the page gets the last known state in its initialisation script (no round trip before the first render), the
 //! refresh from the backend runs beside it, and the window is shown as soon as the page has drawn.
 //!
+//! On macOS the window is put on screen, still transparent, as soon as it is built: WebKit then loads the page as a
+//! visible one, at full priority (a page loading in a hidden window of a menu bar app is throttled, which the first
+//! click after a rest paid in seconds), and the app is kept out of App Nap from the click to the window on screen.
+//!
 //! Opening and closing are animated by the page (`popover-open` / `popover-close` events): it grows from the beak on
 //! macOS, slides up from the taskbar on Windows. Each opening is traced (`popover-trace.json` in the data directory):
 //! the delay from the click to the visible window, step by step.
@@ -54,6 +58,40 @@ const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const PREWARM_FREE: Duration = Duration::from_secs(20);
 /// The page plays its closing animation (120 ms) before the window is hidden.
 const CLOSE_ANIMATION: Duration = Duration::from_millis(130);
+/// An opening whose page has not drawn after this long is called off (its transparent window would hold the clicks).
+const OPENING_LIMIT: Duration = Duration::from_secs(10);
+
+/// macOS: the app is kept out of App Nap while an opening is under way. A menu bar app with no window on screen is
+/// napped by the system after a while (timers and work slowed down); the click wakes it, this keeps it awake until
+/// the window is on screen.
+#[cfg(target_os = "macos")]
+mod awake {
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+    /// An activity of the process; it ends when dropped.
+    pub struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+    // SAFETY: the token is an opaque object handed back to NSProcessInfo, which is thread safe (`Send + Sync` in
+    // objc2-foundation); it is never used for anything else.
+    unsafe impl Send for Activity {}
+
+    pub fn begin() -> Activity {
+        let reason = NSString::from_str("Opening the accounts popover");
+        Activity(
+            NSProcessInfo::processInfo()
+                .beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &reason),
+        )
+    }
+
+    impl Drop for Activity {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is the very object `beginActivityWithOptions:reason:` returned.
+            unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+        }
+    }
+}
 
 /// One opening of the popover, step by step (milliseconds since the click), written to `popover-trace.json`.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -84,6 +122,9 @@ pub struct Popover {
     trace: Mutex<Option<(Instant, Trace)>>,
     /// The last finished trace.
     last: Mutex<Option<Trace>>,
+    /// macOS: held from the click to the window on screen (no App Nap meanwhile).
+    #[cfg(target_os = "macos")]
+    awake: Mutex<Option<awake::Activity>>,
 }
 
 fn popover_ctl(app: &AppHandle) -> tauri::State<'_, Popover> {
@@ -99,6 +140,16 @@ fn epoch_ms() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
+}
+
+/// The app stays awake (macOS: out of App Nap) until the opening ends.
+fn stay_awake(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "macos")]
+    if let Ok(mut held) = popover_ctl(app).awake.lock() {
+        *held = on.then(awake::begin);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, on);
 }
 
 /// Starts the trace of an opening (the click).
@@ -272,8 +323,8 @@ fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     trace_step(app, "build");
     let window = builder.build()?;
     trace_step(app, "built");
-    // Measured option (`CLAUDE_SWITCHER_POPOVER_EARLY=1`): the window is on screen while its page loads (nothing is
-    // drawn until the page has drawn: transparent, content at opacity 0), so that WebKit loads it as a visible page.
+    // macOS: the window is on screen while its page loads (nothing is drawn until the page has drawn: transparent,
+    // content at opacity 0), so that WebKit loads it as a visible page, at full priority.
     if early_show() && ctl.want.load(Ordering::SeqCst) {
         let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
         let _ = place_window(app, &window, card_h);
@@ -283,8 +334,10 @@ fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+/// macOS: the window goes on screen (transparent) as soon as it is built, so that its page loads as a visible page.
+/// `CLAUDE_SWITCHER_POPOVER_EARLY=0` keeps it hidden until the page has drawn (the way of 0.1.8, for the bench).
 fn early_show() -> bool {
-    cfg!(target_os = "macos") && std::env::var("CLAUDE_SWITCHER_POPOVER_EARLY").as_deref() == Ok("1")
+    cfg!(target_os = "macos") && std::env::var("CLAUDE_SWITCHER_POPOVER_EARLY").as_deref() != Ok("0")
 }
 
 /// Measured option (`CLAUDE_SWITCHER_PREWARM=1`): the pointer enters the icon, the popover's page is built (hidden),
@@ -340,7 +393,63 @@ fn place_and_show(app: &AppHandle, window: &WebviewWindow) -> Option<Placement> 
     let _ = window.set_focus();
     crate::tray::set_highlighted(app, true);
     trace_end(app);
+    stay_awake(app, false);
     placement
+}
+
+/// A cold opening is under way: the app stays awake until it ends, and it is called off if its page has not drawn
+/// after `OPENING_LIMIT`.
+fn watch_opening(app: &AppHandle) {
+    stay_awake(app, true);
+    let generation = popover_ctl(app).generation.load(Ordering::SeqCst);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(OPENING_LIMIT);
+        if popover_ctl(&app).generation.load(Ordering::SeqCst) == generation {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                cancel_opening(&handle);
+            });
+        }
+    });
+}
+
+/// An opening still waiting for its page is called off (a click elsewhere, the icon clicked again, too long): its
+/// window, on screen but transparent while the page loads (macOS), is hidden. The page, once drawn, waits hidden for
+/// the next click and is freed like a closed popover. False when no opening was waiting.
+fn cancel_opening(app: &AppHandle) -> bool {
+    let ctl = popover_ctl(app);
+    if ctl.open.load(Ordering::SeqCst) || !ctl.want.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    *ctl.hidden_at.lock().expect("hidden lock") = Some(Instant::now());
+    *ctl.trace.lock().expect("trace lock") = None;
+    stay_awake(app, false);
+    crate::tray::set_highlighted(app, false);
+    if let Some(window) = app.get_webview_window(POPOVER) {
+        let _ = window.hide();
+    }
+    let generation = ctl.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    free_later(app, generation, FREE_AFTER);
+    true
+}
+
+/// Frees the popover's webview after `after`, unless it was opened (or closed again) meanwhile.
+fn free_later(app: &AppHandle, generation: u64, after: Duration) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        let ctl = popover_ctl(&app);
+        if ctl.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Some(window) = app.get_webview_window(POPOVER) {
+            if !window.is_visible().unwrap_or(true) {
+                ctl.ready.store(false, Ordering::SeqCst);
+                let _ = window.destroy();
+            }
+        }
+    });
 }
 
 /// Opens the popover (from the icon, the shortcut, a second launch, the notification).
@@ -357,16 +466,26 @@ pub fn show_popover(app: &AppHandle) {
             }
         }
         // Built but not drawn yet: `popover_ready` shows it.
-        Some(_) => {
-            if ctl.trace.lock().expect("trace lock").is_none() {
+        Some(window) => {
+            if !ctl.want.swap(true, Ordering::SeqCst) {
                 trace_begin(app, true);
+                watch_opening(app);
+                // Built ahead (pointer on the icon), hidden while its page loads: on screen now (macOS).
+                if early_show() {
+                    let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
+                    let _ = place_window(app, &window, card_h);
+                    let _ = window.show();
+                    trace_step(app, "early-show");
+                }
             }
-            ctl.want.store(true, Ordering::SeqCst);
         }
         None => {
             trace_begin(app, true);
             ctl.want.store(true, Ordering::SeqCst);
-            let _ = build_popover(app);
+            watch_opening(app);
+            if build_popover(app).is_err() {
+                cancel_opening(app);
+            }
         }
     }
     // The list is refreshed at each opening (contract: on open and every 5 min), beside the opening.
@@ -442,6 +561,8 @@ pub fn hide_popover(app: &AppHandle) {
     }
     let ctl = popover_ctl(app);
     if !ctl.open.swap(false, Ordering::SeqCst) {
+        // Not on screen yet: the opening waiting for its page is called off.
+        cancel_opening(app);
         return;
     }
     let Some(window) = app.get_webview_window(POPOVER) else {
@@ -461,16 +582,7 @@ pub fn hide_popover(app: &AppHandle) {
         if let Some(window) = app.get_webview_window(POPOVER) {
             let _ = window.hide();
         }
-        std::thread::sleep(FREE_AFTER.saturating_sub(CLOSE_ANIMATION));
-        if ctl.generation.load(Ordering::SeqCst) != generation {
-            return;
-        }
-        if let Some(window) = app.get_webview_window(POPOVER) {
-            if !window.is_visible().unwrap_or(true) {
-                ctl.ready.store(false, Ordering::SeqCst);
-                let _ = window.destroy();
-            }
-        }
+        free_later(&app, generation, FREE_AFTER.saturating_sub(CLOSE_ANIMATION));
     });
 }
 
@@ -500,6 +612,8 @@ pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize
                 let ctl = popover_ctl(&handle);
                 ctl.ready.store(false, Ordering::SeqCst);
                 ctl.open.store(false, Ordering::SeqCst);
+                ctl.want.store(false, Ordering::SeqCst);
+                ctl.generation.fetch_add(1, Ordering::SeqCst);
                 if let Ok(mut last) = ctl.last.lock() {
                     *last = None;
                 }

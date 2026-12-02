@@ -36,6 +36,24 @@ let state = { state: "list" };
 let frozenNow = null;
 const now = () => frozenNow ?? new Date();
 
+/** Wall clock of now (ms since the Unix epoch): the core puts the page's steps on the timeline of the click. */
+const wall = () => performance.timeOrigin + performance.now();
+
+/**
+ * The page's own load (navigation timing) on the wall clock: the start of the navigation, the page received, the
+ * document parsed. With the core's steps, they tell where a slow opening spends its time.
+ * @returns {[string, number][]}
+ */
+function loadMarks() {
+  const t0 = performance.timeOrigin;
+  /** @type {any} */
+  const nav = performance.getEntriesByType("navigation")[0];
+  /** @type {[string, number][]} */
+  const out = [["navigation", t0]];
+  for (const k of ["fetchStart", "responseEnd", "domInteractive"]) if (nav && nav[k] > 0) out.push([k, t0 + nav[k]]);
+  return out;
+}
+
 function render() {
   setHTML(pop, popHTML(state, accounts, now()));
 }
@@ -54,7 +72,13 @@ async function demo(/** @type {string} */ name) {
   state = screenOf(name).make(fx.scenario);
   applyTheme(params.get("theme"));
   render();
-  if (tauri) fontsReady().then(() => invoke("popover_ready", { height: Math.round(pop.getBoundingClientRect().height) }));
+  if (tauri) {
+    const marks = [...loadMarks(), ["rendered", wall()]];
+    fontsReady().then(() => {
+      marks.push(["fonts", wall()]);
+      return invoke("popover_ready", { height: Math.round(pop.getBoundingClientRect().height), marks });
+    });
+  }
   document.addEventListener("click", e => {
     const t = /** @type {HTMLElement} */ (e.target);
     if (t.closest("[data-retry]")) return play(state.target ?? "");
@@ -133,9 +157,6 @@ function fromSnap(snap) {
   return { state: kind, active: snap.active, target: op.target, left: op.left, progress: op.progress, message: op.message };
 }
 
-/** Wall clock of now (ms since the Unix epoch): the core puts the page's steps on the timeline of the click. */
-const wall = () => performance.timeOrigin + performance.now();
-
 /**
  * How the opening is played, as the core places the window: `beak` centre of the beak from the card's left edge (macOS
  * under the menu bar icon, else null), `down` opens from a bar at the top (else up from a taskbar).
@@ -165,7 +186,7 @@ function playOpen(/** @type {Placement|null|undefined} */ p) {
 }
 
 async function live() {
-  const marks = /** @type {[string, number][]} */ ([["script", wall()]]);
+  const marks = [...loadMarks(), ["script", wall()]];
   const root = document.documentElement;
   root.classList.add("live");
   applyTheme(null);
