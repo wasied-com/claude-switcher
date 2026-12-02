@@ -33,6 +33,10 @@ describe("PUT /v1/internal/quota", () => {
       { accounts: [{ ...good[0], email: "not-an-email" }] },
       { accounts: [{ ...good[0], id: "x" }] },
       { accounts: [{ ...good[0], weekly_resets_at: "garbage" }] },
+      { accounts: [{ ...good[0], subscription_status: "" }] },
+      { accounts: [{ ...good[0], subscription_status: 5 }] },
+      { accounts: [{ ...good[0], subscription_status: "x".repeat(33) }] },
+      { accounts: [{ ...good[0], subscription_status: "can celed" }] },
       { accounts: [good[0], { ...good[1], id: good[0]!.id }] },
       { accounts: [good[0], { ...good[1], email: good[0]!.email }] },
       { accounts: [good[1], { ...good[0], weekly_pct: 999 }] },
@@ -73,6 +77,36 @@ describe("PUT /v1/internal/quota", () => {
   });
 });
 
+describe("subscription_status", () => {
+  const statusOf = async (token: string, id: string) =>
+    (await call("GET", "/v1/accounts", { token })).body.accounts.find((a: any) => a.id === id).subscription_status;
+
+  it("is stored as published, lowercased, and shown by GET /v1/accounts", async () => {
+    const body = quotaBody();
+    body.accounts[0] = { ...body.accounts[0]!, subscription_status: "canceled" } as any;
+    body.accounts[1] = { ...body.accounts[1]!, subscription_status: "Past_Due" } as any;
+    expect((await putQuota(body)).status).toBe(200);
+    const d = await enroll();
+    expect(await statusOf(d.token, UUIDS.a)).toBe("canceled");
+    expect(await statusOf(d.token, UUIDS.b)).toBe("past_due");
+    expect(await statusOf(d.token, UUIDS.c)).toBe("unknown"); // absent on a new row
+  });
+
+  it("an entry without the field keeps the stored value; an explicit unknown overwrites it", async () => {
+    const d = await enroll();
+    const withStatus = quotaBody();
+    withStatus.accounts[0] = { ...withStatus.accounts[0]!, subscription_status: "active" } as any;
+    await putQuota(withStatus);
+    expect(await statusOf(d.token, UUIDS.a)).toBe("active");
+    await putQuota(quotaBody());
+    expect(await statusOf(d.token, UUIDS.a)).toBe("active");
+    const unknown = quotaBody();
+    unknown.accounts[0] = { ...unknown.accounts[0]!, subscription_status: "unknown" } as any;
+    await putQuota(unknown);
+    expect(await statusOf(d.token, UUIDS.a)).toBe("unknown");
+  });
+});
+
 describe("GET /v1/accounts", () => {
   it("requires a valid device token", async () => {
     await putQuota();
@@ -91,9 +125,10 @@ describe("GET /v1/accounts", () => {
     const accounts = r.body.accounts;
     expect(accounts.map((a: any) => a.email)).toEqual(["alpha@example.test", "spam@example.test", "support@example.test"]);
     for (const a of accounts) {
-      expect(Object.keys(a).sort()).toEqual(["color", "email", "fetched_at", "id", "initials", "label", "stale", "weekly_pct", "weekly_resets_at"]);
+      expect(Object.keys(a).sort()).toEqual(["color", "email", "fetched_at", "id", "initials", "label", "stale", "subscription_status", "weekly_pct", "weekly_resets_at"]);
       expect(a.color).toMatch(/^#[0-9a-f]{6}$/);
       expect(a.stale).toBe(false);
+      expect(a.subscription_status).toBe("unknown"); // never published: unknown, not stopped
     }
     expect(new Set(accounts.map((a: any) => a.color)).size).toBe(3);
     expect(accounts.map((a: any) => a.initials)).toEqual(["A", "SP", "SU"]); // spam and support share the first letter

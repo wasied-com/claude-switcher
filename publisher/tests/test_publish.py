@@ -41,6 +41,45 @@ class BuildEntry(unittest.TestCase):
         self.assertIsNone(publish.parse_iso("garbage"))
 
 
+class SubscriptionStatus(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.account = {"id": "one", "config_dir": self.tmp}
+
+    def run_with_script(self, source):
+        path = os.path.join(self.tmp, "billing.py")
+        with open(path, "w") as f:
+            f.write(source)
+        with mock.patch.object(publish, "BILLING_PY", path):
+            return publish.read_subscription_status(self.account)
+
+    def test_canceled_is_passed_through_raw(self):
+        self.assertEqual(self.run_with_script('import json; print(json.dumps({"status": "canceled", "age_s": 3}))'), "canceled")
+        for raw in ("active", "past_due", "trialing"):
+            self.assertEqual(self.run_with_script('print(\'{"status": "%s"}\')' % raw), raw)
+
+    def test_config_dir_is_given_to_the_script(self):
+        src = 'import json, os; print(json.dumps({"status": "active" if os.environ["CLAUDE_CONFIG_DIR"] == %r else "wrong"}))' % self.tmp
+        self.assertEqual(self.run_with_script(src), "active")
+
+    def test_inconnu_gives_unknown(self):
+        self.assertEqual(self.run_with_script('print(\'{"inconnu": "token"}\')'), "unknown")
+
+    def test_empty_or_odd_status_gives_unknown(self):
+        for body in ('{"status": ""}', '{"status": null}', '{"status": 3}', '{"status": "x y"}', '[1]', 'not json', ''):
+            self.assertEqual(self.run_with_script("print(%r)" % body), "unknown", body)
+
+    def test_failing_subprocess_gives_unknown(self):
+        self.assertEqual(self.run_with_script("import sys; sys.exit(3)"), "unknown")
+        self.assertEqual(self.run_with_script("raise RuntimeError('boom')"), "unknown")
+        with mock.patch.object(publish, "BILLING_PY", os.path.join(self.tmp, "missing.py")):
+            self.assertEqual(publish.read_subscription_status(self.account), "unknown")
+
+    def test_timeout_gives_unknown(self):
+        with mock.patch.object(publish, "BILLING_TIMEOUT_S", 1):
+            self.assertEqual(self.run_with_script("import time; time.sleep(30)"), "unknown")
+
+
 class Collect(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -51,6 +90,10 @@ class Collect(unittest.TestCase):
             with open(os.path.join(cfg, ".claude.json"), "w") as f:
                 json.dump({"oauthAccount": {"accountUuid": uuid, "emailAddress": email}}, f)
             self.accounts.append({"id": name, "config_dir": cfg, "enabled": True})
+        # Collect must never reach the real billing script (network): default to a fake that has no answer.
+        patcher = mock.patch.object(publish, "read_subscription_status", lambda account: "unknown")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_identity_comes_from_the_profile_of_the_config_dir(self):
         self.assertEqual(publish.identity(self.accounts[0]), (UUID, "one@example.test"))
@@ -70,6 +113,20 @@ class Collect(unittest.TestCase):
         self.assertEqual(enabled, 2)
         self.assertIn("skip two", out.getvalue())
         self.assertNotIn("@", out.getvalue())  # logs never carry an address
+
+    def test_every_entry_carries_the_status_including_cached_ones(self):
+        statuses = {"one": "canceled", "two": "active"}
+        rows = {"two": {"u7": 77.0, "r7": NOW + 86400, "age_s": 2900, "id": "two", "known": True}}
+
+        def fake(account):
+            if account["id"] == "two":
+                raise ValueError("inconnu")
+            return {"u7": 10, "r7": "", "age_s": 0}
+
+        with mock.patch.object(publish, "read_quota", fake), mock.patch.object(publish, "cached_rows", lambda: rows), \
+                mock.patch.object(publish, "read_subscription_status", lambda a: statuses[a["id"]]), redirect_stdout(io.StringIO()):
+            entries, _ = publish.collect(self.accounts, NOW)
+        self.assertEqual({e["email"]: e["subscription_status"] for e in entries}, {"one@example.test": "canceled", "two@example.test": "active"})
 
     def test_falls_back_to_the_cached_reading_when_quota_py_has_no_answer(self):
         def fake(account):

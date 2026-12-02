@@ -3,7 +3,8 @@
 
 For each enabled Claude account of the bridge list, runs `quota.py --json` with that account's config dir (it reads its own 5 minute
 cache: no extra call to Anthropic), reads the account uuid and e-mail from the profile of that config dir, and sends everything to
-`PUT /v1/internal/quota` of the switcher API. Standard Python 3.9 only. Nothing secret is ever printed or logged.
+`PUT /v1/internal/quota` of the switcher API. Each entry also carries `subscription_status` (raw `status` of ccrc-billing.py, which
+has its own 6 h cache; "unknown" when the script fails or has no answer, never a guess). Standard Python 3.9 only. Nothing secret is ever printed or logged.
 
 Configuration (environment, all optional): SWITCHER_URL and SWITCHER_KEY (default: read from the vault entry
 `claude-switcher-internal-key`), SWITCHER_ACCOUNTS (account list), SWITCHER_QUOTA_PY (quota script), SWITCHER_LOG (trimmed log file).
@@ -24,9 +25,11 @@ HOME = os.path.expanduser("~")
 ACCOUNTS = os.environ.get("SWITCHER_ACCOUNTS") or os.path.join(HOME, "Library/Application Support/claude-remote-control/ccrc/accounts.json")
 QUOTA_PY = os.environ.get("SWITCHER_QUOTA_PY") or os.path.join(HOME, ".claude/shared/scripts/quota.py")
 QUOTA_MODE_PY = os.environ.get("SWITCHER_QUOTA_MODE_PY") or os.path.join(HOME, ".claude/shared/scripts/quota_mode.py")
+BILLING_PY = os.environ.get("SWITCHER_BILLING_PY") or os.path.join(HOME, ".claude/shared/scripts/ccrc-billing.py")
 SKILL_MD = os.path.join(HOME, ".claude/shared/skills/claude-account-switch/SKILL.md")
 VAULT_ENTRY = "claude-switcher-internal-key"
 QUOTA_TIMEOUT_S = 60
+BILLING_TIMEOUT_S = 25
 HTTP_TIMEOUT_S = 20
 LOG_MAX_BYTES = 1_000_000
 LOG_KEEP_BYTES = 200_000
@@ -123,6 +126,18 @@ def read_quota(account):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+def read_subscription_status(account):
+    """Raw billing status of the account ("active", "canceled", "past_due", ...), or "unknown" on ANY failure: an error never means "stopped"."""
+    try:
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=account["config_dir"])
+        out = subprocess.run(["/usr/bin/python3", "-I", BILLING_PY], env=env, capture_output=True, text=True, timeout=BILLING_TIMEOUT_S)
+        status = json.loads(out.stdout.strip().splitlines()[-1]).get("status")
+    except (OSError, ValueError, IndexError, AttributeError, subprocess.SubprocessError):
+        return "unknown"
+    status = status.strip().lower() if isinstance(status, str) else ""
+    return status if re.match(r"^[a-z0-9_-]{1,32}$", status) else "unknown"
+
+
 def build_entry(uuid, email, quota, now):
     """One API entry from a quota.py --json answer, or None when it carries no weekly measurement."""
     pct = quota.get("u7")
@@ -180,6 +195,8 @@ def collect(accounts, now=None):
                 entry = None
             if entry is None:
                 log("skip %s: no weekly measurement" % name)
+        if entry is not None:
+            entry["subscription_status"] = read_subscription_status(account)
         found.append((name, entry))
     entries = [e for _, e in found if e is not None]
     return entries, enabled
