@@ -102,6 +102,9 @@ pub struct Api {
 
 impl Api {
     pub fn new(base: Option<String>) -> Self {
+        // reqwest is built without a TLS provider (`rustls-no-provider`, as the updater): install ring once per
+        // process. A second install (another `Api`, the updater) is refused and harmless.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .user_agent(concat!("claude-switcher/", env!("CARGO_PKG_VERSION")))
