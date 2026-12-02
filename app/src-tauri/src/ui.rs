@@ -113,7 +113,10 @@ fn popover_position(app: &AppHandle, anchor: Option<Rect>) -> Option<PhysicalPos
         (None, true) => ay + gap,
         (None, false) => ay + ah - gap - (h - 2.0 * m),
     };
-    Some(PhysicalPosition::new((card_left - m).round() as i32, (card_top - m).round() as i32))
+    Some(PhysicalPosition::new(
+        (card_left - m).round() as i32,
+        (card_top - m).round() as i32,
+    ))
 }
 
 fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -209,7 +212,9 @@ pub fn hide_popover(app: &AppHandle) {
     if matches!(mode(app), Mode::Demo { .. }) {
         return;
     }
-    let Some(window) = app.get_webview_window(POPOVER) else { return };
+    let Some(window) = app.get_webview_window(POPOVER) else {
+        return;
+    };
     let _ = window.hide();
     let ctl = popover_ctl(app);
     *ctl.hidden_at.lock().expect("hidden lock") = Some(Instant::now());
@@ -281,7 +286,9 @@ pub fn show_toast(app: &AppHandle, notice: &FullNotice) {
 
 /// The notification page has drawn: show it in the corner, without taking the focus.
 pub fn toast_ready(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(TOAST) else { return };
+    let Some(window) = app.get_webview_window(TOAST) else {
+        return;
+    };
     let mac = cfg!(target_os = "macos");
     let (w, h) = if mac { TOAST_MAC } else { TOAST_WIN };
     if let Some(((ax, ay, aw, ah), scale)) = screen_at(app, 0.0, 0.0) {
@@ -290,7 +297,10 @@ pub fn toast_ready(app: &AppHandle) {
         let card_h = (h - 2.0 * MARGIN) * scale;
         let card_left = ax + aw - edge - card_w;
         let card_top = if mac { ay + edge } else { ay + ah - edge - card_h };
-        let _ = window.set_position(PhysicalPosition::new((card_left - m).round() as i32, (card_top - m).round() as i32));
+        let _ = window.set_position(PhysicalPosition::new(
+            (card_left - m).round() as i32,
+            (card_top - m).round() as i32,
+        ));
     }
     let _ = window.show();
 }

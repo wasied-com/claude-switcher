@@ -87,9 +87,9 @@ jobs:
       - name: App checks and tests
         working-directory: app/src-tauri
         run: |
-          cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
+          cargo fmt --check
 
       - name: Build (release, no bundle)
         working-directory: app

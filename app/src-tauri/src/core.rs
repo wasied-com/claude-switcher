@@ -30,11 +30,22 @@ pub enum Mode {
 pub enum Op {
     #[default]
     Idle,
-    Switching { target: String },
+    Switching {
+        target: String,
+    },
     #[serde(rename = "firstlogin")]
-    FirstLogin { target: String, left: u32, progress: u8 },
-    Success { target: String },
-    Error { target: String, message: String },
+    FirstLogin {
+        target: String,
+        left: u32,
+        progress: u8,
+    },
+    Success {
+        target: String,
+    },
+    Error {
+        target: String,
+        message: String,
+    },
 }
 
 impl Op {
@@ -237,11 +248,17 @@ pub fn switch(app: &AppHandle, id: &str) {
         if m.op.busy() || m.locked || m.active.as_deref() == Some(id) {
             return;
         }
-        let Some(target) = m.accounts.iter().find(|a| a.id == id).cloned() else { return };
+        let Some(target) = m.accounts.iter().find(|a| a.id == id).cloned() else {
+            return;
+        };
         m.op = if st.engine.has_session(id) {
             Op::Switching { target: id.to_owned() }
         } else {
-            Op::FirstLogin { target: id.to_owned(), left: 40, progress: 0 }
+            Op::FirstLogin {
+                target: id.to_owned(),
+                left: 40,
+                progress: 0,
+            }
         };
         target
     };
@@ -312,13 +329,24 @@ mod tests {
 
     #[test]
     fn the_operation_serialises_as_the_page_reads_it() {
-        let op = Op::FirstLogin { target: "a".into(), left: 40, progress: 34 };
+        let op = Op::FirstLogin {
+            target: "a".into(),
+            left: 40,
+            progress: 34,
+        };
         assert_eq!(
             serde_json::to_value(&op).unwrap(),
             serde_json::json!({"kind": "firstlogin", "target": "a", "left": 40, "progress": 34})
         );
-        assert_eq!(serde_json::to_value(Op::Idle).unwrap(), serde_json::json!({"kind": "idle"}));
+        assert_eq!(
+            serde_json::to_value(Op::Idle).unwrap(),
+            serde_json::json!({"kind": "idle"})
+        );
         assert!(op.busy());
-        assert!(!Op::Error { target: "a".into(), message: "x".into() }.busy());
+        assert!(!Op::Error {
+            target: "a".into(),
+            message: "x".into()
+        }
+        .busy());
     }
 }

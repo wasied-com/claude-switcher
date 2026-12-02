@@ -46,10 +46,17 @@ struct Launch {
 
 fn parse_args() -> Launch {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     let fixture = value("--fixture").map(PathBuf::from);
     let mode = if let Some(out) = value("--parity") {
-        Mode::Parity { out: PathBuf::from(out) }
+        Mode::Parity {
+            out: PathBuf::from(out),
+        }
     } else if let Some(screen) = value("--demo") {
         Mode::Demo {
             screen,
@@ -101,7 +108,9 @@ fn build_state(app: &AppHandle, launch: &Launch) -> AppState {
     // first sign-in once), and touches nothing.
     let engine: Arc<dyn Engine> = match launch.mode {
         Mode::Live => Arc::new(SessionEngine::new(
-            app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("claude-switcher")),
+            app.path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("claude-switcher")),
         )),
         _ => Arc::new(FakeEngine::new(
             Some(fixture.scenario.active.clone()),
@@ -208,7 +217,9 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     // A second launch opens the popover of the running one. Not in parity mode: the bench may run next to the app.
     if !matches!(launch.mode, Mode::Parity { .. }) {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| ui::show_popover(app)));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            ui::show_popover(app)
+        }));
     }
     if launch.mode == Mode::Live {
         builder = builder.plugin(shortcut);

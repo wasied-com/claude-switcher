@@ -27,7 +27,8 @@ pub fn prepare<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
 pub fn capture<R: Runtime>(window: &WebviewWindow<R>) -> Result<Vec<u8>, String> {
     let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>();
     platform::capture(window, tx)?;
-    rx.recv_timeout(WAIT).map_err(|_| "the webview capture did not come back".to_owned())?
+    rx.recv_timeout(WAIT)
+        .map_err(|_| "the webview capture did not come back".to_owned())?
 }
 
 #[cfg(target_os = "macos")]
@@ -70,7 +71,10 @@ mod platform {
         Some(png.to_vec())
     }
 
-    pub fn capture<R: Runtime>(window: &WebviewWindow<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>) -> Result<(), String> {
+    pub fn capture<R: Runtime>(
+        window: &WebviewWindow<R>,
+        tx: mpsc::Sender<Result<Vec<u8>, String>>,
+    ) -> Result<(), String> {
         window
             .with_webview(move |pw| {
                 // SAFETY: on macOS `inner()` is the WKWebView of this window, alive for the closure.
@@ -122,7 +126,8 @@ mod platform {
                 let _ = tx.send(result.map_err(|e| e.to_string()));
             })
             .map_err(|e| e.to_string())?;
-        rx.recv_timeout(WAIT).map_err(|_| "the webview did not answer".to_owned())?
+        rx.recv_timeout(WAIT)
+            .map_err(|_| "the webview did not answer".to_owned())?
     }
 
     fn read_all(stream: &IStream) -> windows::core::Result<Vec<u8>> {
@@ -140,7 +145,10 @@ mod platform {
         }
     }
 
-    pub fn capture<R: Runtime>(window: &WebviewWindow<R>, tx: mpsc::Sender<Result<Vec<u8>, String>>) -> Result<(), String> {
+    pub fn capture<R: Runtime>(
+        window: &WebviewWindow<R>,
+        tx: mpsc::Sender<Result<Vec<u8>, String>>,
+    ) -> Result<(), String> {
         window
             .with_webview(move |pw| {
                 let started = unsafe {

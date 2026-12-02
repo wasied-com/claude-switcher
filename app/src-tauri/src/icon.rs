@@ -72,7 +72,9 @@ fn draw_text(pixmap: &mut Pixmap, font: &FontRef<'_>, size: f32, text: &str, x: 
         let glyph = id.with_scale_and_position(scale, ab_glyph::point(pen, baseline));
         pen += scaled.h_advance(id);
         previous = Some(id);
-        let Some(outlined) = font.outline_glyph(glyph) else { continue };
+        let Some(outlined) = font.outline_glyph(glyph) else {
+            continue;
+        };
         let bounds = outlined.px_bounds();
         outlined.draw(|gx, gy, coverage| {
             let px = bounds.min.x as i32 + gx as i32;
@@ -144,7 +146,12 @@ pub fn draw(initials: &str, percent: u32, title: Option<&str>, scale: f32, color
         ..Paint::default()
     };
     if let Some(track) = track {
-        paint.set_color(Color::from_rgba8(color[0], color[1], color[2], (TRACK_ALPHA * 255.0).round() as u8));
+        paint.set_color(Color::from_rgba8(
+            color[0],
+            color[1],
+            color[2],
+            (TRACK_ALPHA * 255.0).round() as u8,
+        ));
         pixmap.stroke_path(&track, &paint, &stroke, Transform::identity(), None);
     }
     if let Some(arc) = arc {
@@ -158,14 +165,30 @@ pub fn draw(initials: &str, percent: u32, title: Option<&str>, scale: f32, color
         let (asc, desc) = ascent_descent_em(&bold);
         let baseline = 8.0 + (asc - desc) / 2.0 * size;
         let w = text_width(&bold, size, initials);
-        draw_text(&mut pixmap, &bold, size * scale, initials, cx - w / 2.0 * scale, (top + baseline) * scale, color);
+        draw_text(
+            &mut pixmap,
+            &bold,
+            size * scale,
+            initials,
+            cx - w / 2.0 * scale,
+            (top + baseline) * scale,
+            color,
+        );
     }
 
     // Title, its line box (ascent + descent) centred on the ring like a flex row with align-items: center.
     if let Some(title) = title {
         let (asc, desc) = ascent_descent_em(&medium);
         let baseline = height_pt / 2.0 - (asc + desc) * TITLE_SIZE / 2.0 + asc * TITLE_SIZE;
-        draw_text(&mut pixmap, &medium, TITLE_SIZE * scale, title, (RING + GAP) * scale, baseline * scale, color);
+        draw_text(
+            &mut pixmap,
+            &medium,
+            TITLE_SIZE * scale,
+            title,
+            (RING + GAP) * scale,
+            baseline * scale,
+            color,
+        );
     }
 
     let rgba = pixmap

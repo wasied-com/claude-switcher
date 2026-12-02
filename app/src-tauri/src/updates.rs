@@ -54,7 +54,9 @@ pub fn start(app: AppHandle) {
 
 /// Last chance on quit (macOS): an update downloaded but not installed yet.
 pub fn install_pending(app: &AppHandle) {
-    let Some(pending) = app.try_state::<Pending>() else { return };
+    let Some(pending) = app.try_state::<Pending>() else {
+        return;
+    };
     let taken = pending.0.lock().ok().and_then(|mut p| p.take());
     if let Some((update, bytes)) = taken {
         let _ = update.install(bytes);

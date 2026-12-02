@@ -124,7 +124,10 @@ impl Api {
             let value: serde_json::Value = serde_json::from_str(&text).ok()?;
             value.get("api_url")?.as_str().map(str::to_owned)
         });
-        runtime.or(built).or(file).filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        runtime
+            .or(built)
+            .or(file)
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
     }
 
     /// True when the data is real (a backend is configured).
@@ -158,7 +161,11 @@ impl Api {
         let res = self
             .http
             .post(url)
-            .json(&RegisterBody { password, name, platform })
+            .json(&RegisterBody {
+                password,
+                name,
+                platform,
+            })
             .send()
             .await;
         Self::check(res)

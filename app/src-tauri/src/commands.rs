@@ -138,10 +138,7 @@ pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
     let face = tray::face(&snap);
     let color = tray::mockup_color(theme == "dark");
     let title = tray::percent_text(face.percent);
-    let files = [
-        ("7-tray-mac", Some(title.as_str())),
-        ("7-tray-windows", None),
-    ];
+    let files = [("7-tray-mac", Some(title.as_str())), ("7-tray-windows", None)];
     for (name, title) in files {
         let art = icon::draw(&face.initials, face.percent, title, 2.0, color);
         std::fs::write(dir.join(format!("{theme}-{name}.png")), icon::to_png(&art)).map_err(|e| e.to_string())?;

@@ -165,7 +165,10 @@ impl SessionEngine {
     }
 
     fn with_switcher<T>(&self, f: impl FnOnce(&Switcher) -> T) -> Result<T, SwitchError> {
-        let mut slot = self.switcher.lock().map_err(|_| SwitchError::Other("Erreur interne".into()))?;
+        let mut slot = self
+            .switcher
+            .lock()
+            .map_err(|_| SwitchError::Other("Erreur interne".into()))?;
         if slot.is_none() {
             let vault = Vault::open(&self.data_dir).map_err(|_| SwitchError::Other("Claude introuvable".into()))?;
             *slot = Some(Switcher::new(vault));
@@ -189,7 +192,10 @@ fn error_of(e: &claude_session::SwitchError) -> SwitchError {
 
 impl Engine for SessionEngine {
     fn active_account(&self) -> Option<String> {
-        claude_session::Profile::detect().ok()?.current_account().map(|u| u.to_string())
+        claude_session::Profile::detect()
+            .ok()?
+            .current_account()
+            .map(|u| u.to_string())
     }
 
     fn has_session(&self, account_id: &str) -> bool {
@@ -290,7 +296,10 @@ mod tests {
     fn engine_errors_read_short() {
         let e = claude_session::SwitchError::NoSnapshot("00000000-0000-0000-0000-000000000001".parse().unwrap());
         assert_eq!(error_of(&e), SwitchError::NeedsSignIn);
-        assert_eq!(error_of(&claude_session::SwitchError::AppWontClose).message(), "Claude ne se ferme pas");
+        assert_eq!(
+            error_of(&claude_session::SwitchError::AppWontClose).message(),
+            "Claude ne se ferme pas"
+        );
     }
 
     #[test]
