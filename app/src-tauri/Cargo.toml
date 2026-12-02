@@ -30,6 +30,7 @@ ab_glyph = "0.2"
 png = "0.18"
 gethostname = "1"
 tokio = { version = "1", features = ["time"] }
+claude-session = { path = "../../crates/claude-session" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

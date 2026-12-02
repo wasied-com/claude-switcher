@@ -1,13 +1,16 @@
 // Parity bench: the real windows of the app against the validated mockup, pixel by pixel.
 //
-//   node tools/parity/run.mjs --app <app binary> --reference <design/shots> --fixture <fixture.json> [--out <dir>]
+//   node tools/parity/run.mjs --app <app binary> --reference <dir> --fixture <fixture.json> [--out <dir>]
 //                             [--skip-capture]
+//
+// The reference directory is made by reference.mjs on the same machine (the mockup rendered by the browser engine of
+// the OS: WebKit on macOS, Chromium on Windows), from the same fixture.
 //
 // 1. Starts the app with `--parity <out>/raw --fixture <file>`: it renders the 6 popover states and the 2
 //    notifications of the mockup, light and dark, in its real webview (WKWebView on macOS, WebView2 on Windows) at a
 //    device scale factor of 2, captures each one, draws its tray icons, and quits.
 // 2. Compares each capture with the mockup shot of the same name, and each tray icon with the tray references
-//    (`<reference>/tray/`, made by tray-reference.mjs from mockup.html).
+//    (`<reference>/tray/`).
 // 3. Writes `<out>/diff/<name>.png` (red = layout gap, yellow = glyph smoothing), `<out>/real/<name>.png` (the
 //    capture, cropped like the shot) and `<out>/report.json`, prints one line per state, and fails if any state has a
 //    layout gap. Glyph smoothing (each OS rasterises letters its own way) is reported, not failed.
@@ -25,7 +28,7 @@ const reference = opt("reference") ?? process.env.PARITY_REFERENCE;
 const fixture = opt("fixture") ?? process.env.PARITY_FIXTURE;
 const app = opt("app") ?? process.env.PARITY_APP;
 if (!reference || (!args.includes("--skip-capture") && (!app || !fixture))) {
-  console.error("usage: run.mjs --app <binary> --reference <shots dir> --fixture <fixture.json> [--out <dir>] [--skip-capture]");
+  console.error("usage: run.mjs --app <binary> --reference <reference dir> --fixture <fixture.json> [--out <dir>] [--skip-capture]");
   process.exit(2);
 }
 
@@ -60,9 +63,9 @@ function flatten(png, rgb) {
  * and 22 px high; Windows: 7 px of padding, 40 px high); the app's image is the content, vertically centred in it
  * (macOS draws its status items centred in the bar, Windows its tray icons centred in their button).
  */
-function compareTray(theme, kind, variant) {
+function compareTray(theme, kind) {
   const refFile = path.join(reference, "tray", `${theme}-7-tray-${kind}.png`);
-  const actFile = path.join(raw, `${theme}-7-tray-${kind}${variant}.png`);
+  const actFile = path.join(raw, `${theme}-7-tray-${kind}.png`);
   if (!fs.existsSync(refFile) || !fs.existsSync(actFile)) return null;
   const ref = readPng(refFile);
   const icon = readPng(actFile);
@@ -95,10 +98,9 @@ for (const theme of THEMES) {
     line(name, compareShot(refFile, actFile));
   }
   for (const kind of ["mac", "windows"]) {
-    for (const variant of ["", "-1letter"]) {
-      const r = compareTray(theme, kind, variant);
-      if (r) line(`${theme}-7-tray-${kind}${variant}`, r);
-    }
+    const r = compareTray(theme, kind);
+    if (r) line(`${theme}-7-tray-${kind}`, r);
+    else { console.log(`MISS ${theme}-7-tray-${kind}`); report[`${theme}-7-tray-${kind}`] = { missing: true }; }
   }
 }
 fs.writeFileSync(path.join(out, "report.json"), JSON.stringify(report, null, 2));

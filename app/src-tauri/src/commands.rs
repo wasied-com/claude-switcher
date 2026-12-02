@@ -122,8 +122,7 @@ pub async fn parity_capture(app: AppHandle, window: WebviewWindow, name: String)
 }
 
 /// The tray icon of the scenario's active account, drawn at 2x in the mockup colour of the theme:
-/// `<theme>-7-tray-mac.png` (ring + usage, menu bar) and `<theme>-7-tray-windows.png` (ring, taskbar). Also the
-/// same icons with a one-letter initial (`-1letter`), to compare the drawing alone with the mockup, which shows one.
+/// `<theme>-7-tray-mac.png` (ring + usage, menu bar) and `<theme>-7-tray-windows.png` (ring, taskbar).
 #[tauri::command]
 pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
     let dir = parity_dir(&app)?;
@@ -139,15 +138,12 @@ pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
     let face = tray::face(&snap);
     let color = tray::mockup_color(theme == "dark");
     let title = tray::percent_text(face.percent);
-    let one: String = face.initials.chars().take(1).collect();
     let files = [
-        ("7-tray-mac", face.initials.as_str(), Some(title.as_str())),
-        ("7-tray-windows", face.initials.as_str(), None),
-        ("7-tray-mac-1letter", one.as_str(), Some(title.as_str())),
-        ("7-tray-windows-1letter", one.as_str(), None),
+        ("7-tray-mac", Some(title.as_str())),
+        ("7-tray-windows", None),
     ];
-    for (name, initials, title) in files {
-        let art = icon::draw(initials, face.percent, title, 2.0, color);
+    for (name, title) in files {
+        let art = icon::draw(&face.initials, face.percent, title, 2.0, color);
         std::fs::write(dir.join(format!("{theme}-{name}.png")), icon::to_png(&art)).map_err(|e| e.to_string())?;
     }
     Ok(())

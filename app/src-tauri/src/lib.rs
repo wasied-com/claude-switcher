@@ -3,7 +3,7 @@
 //!
 //! - `core`: state, refresh (every 5 min and at each opening), unlock, switch.
 //! - `api`: backend client (`/v1/...`), demo data when no backend is configured.
-//! - `engine`: the session engine interface; `FakeEngine` until `claude-session` is wired (wave 2).
+//! - `engine`: the session engine: `SessionEngine` (over `claude-session`) live, `FakeEngine` in demo and parity.
 //! - `tray` + `icon`: the permanent icon drawn at run time; `ui`: the windows; `snapshot`: the parity captures.
 //!
 //! Command line (development and checks): `--demo <list|switching|success|password|first-login|error|tray|notification>`
@@ -31,7 +31,7 @@ use tauri_plugin_global_shortcut::ShortcutState;
 
 use crate::api::{Api, Fixture};
 use crate::core::{AppState, Mode, Model};
-use crate::engine::FakeEngine;
+use crate::engine::{Engine, FakeEngine, SessionEngine};
 
 /// Windows Ctrl+Alt+C, macOS Option+Command+C.
 const SHORTCUT: &str = "CommandOrControl+Alt+C";
@@ -96,16 +96,22 @@ fn build_state(app: &AppHandle, launch: &Launch) -> AppState {
     };
     let api = Api::new(base);
     let demo = !api.is_live();
-    // Until the real engine is wired, the stand-in starts on the scenario's active account and knows every session
-    // but the scenario's target (so that switching to it plays the first sign-in once).
-    let engine = FakeEngine::new(
-        Some(fixture.scenario.active.clone()),
-        fixture
-            .accounts
-            .iter()
-            .filter(|a| a.id != fixture.scenario.target)
-            .map(|a| a.id.clone()),
-    );
+    // Live: the real engine over Claude Desktop's profile. Demo and parity: the stand-in, which starts on the
+    // scenario's active account and knows every session but the scenario's target (so that switching to it plays the
+    // first sign-in once), and touches nothing.
+    let engine: Arc<dyn Engine> = match launch.mode {
+        Mode::Live => Arc::new(SessionEngine::new(
+            app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("claude-switcher")),
+        )),
+        _ => Arc::new(FakeEngine::new(
+            Some(fixture.scenario.active.clone()),
+            fixture
+                .accounts
+                .iter()
+                .filter(|a| a.id != fixture.scenario.target)
+                .map(|a| a.id.clone()),
+        )),
+    };
     let token = if demo { None } else { token::load() };
     let locked = match &launch.mode {
         Mode::Demo { screen, .. } => screen == "password",
@@ -122,7 +128,7 @@ fn build_state(app: &AppHandle, launch: &Launch) -> AppState {
     AppState {
         model: Mutex::new(model),
         api,
-        engine: Arc::new(engine),
+        engine,
         token: Mutex::new(if demo { Some("demo".into()) } else { token }),
         mode: launch.mode.clone(),
         fixture,

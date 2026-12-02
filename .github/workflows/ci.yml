@@ -1,0 +1,124 @@
+# Build, tests and parity bench of the client, on GitHub-hosted runners (public repository: free), macOS and Windows.
+#
+# Per OS: tests of the session engine (crates/claude-session, the only place they run on Windows), checks and tests of
+# the app, release build, then the parity bench (the app captures its own windows in demo mode, compared pixel by
+# pixel with the mockup rendered by the same OS's browser engine: WebKit on macOS, Chromium on Windows) and the idle
+# CPU / memory measure. Every capture, difference map and report is uploaded as an artifact (fictional data only).
+name: ci
+
+on:
+  push:
+    branches: [main, "wave*/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    name: client (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            browser: webkit
+            exe: claude-switcher
+          - os: windows-2025
+            browser: chromium
+            exe: claude-switcher.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
+        with:
+          toolchain: 1.99.0
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            crates/claude-session -> target
+            app/src-tauri -> target
+
+      - name: Wider screen (Windows runner starts at 1024x768, the parity window is 840x952 physical pixels)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Get-CimInstance Win32_VideoController | Select-Object CurrentHorizontalResolution, CurrentVerticalResolution
+
+      - name: Session engine tests
+        working-directory: crates/claude-session
+        run: cargo test --locked
+
+      - name: Session engine lint (reported, not blocking)
+        working-directory: crates/claude-session
+        continue-on-error: true
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Install the app's tools
+        working-directory: app
+        run: npm ci
+
+      - name: Bench tests
+        working-directory: app
+        run: npm test
+
+      - name: App checks and tests
+        working-directory: app/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build (release, no bundle)
+        working-directory: app
+        run: npx tauri build --ci --no-bundle
+
+      - name: Browser of the reference
+        working-directory: app
+        run: npx playwright-core install ${{ matrix.browser }}
+
+      - name: Mockup references (${{ matrix.browser }})
+        working-directory: app
+        run: node tools/parity/reference.mjs --browser ${{ matrix.browser }} --out ../out/reference
+
+      - name: Parity bench
+        id: parity
+        working-directory: app
+        run: node tools/parity/run.mjs --app src-tauri/target/release/${{ matrix.exe }} --reference ../out/reference --fixture src/demo-fixture.json --out ../out/parity
+
+      - name: Idle CPU and memory (2 min)
+        if: ${{ !cancelled() }}
+        working-directory: app
+        run: node tools/measure/idle.mjs --app src-tauri/target/release/${{ matrix.exe }} --seconds 120 --settle 20 --out ../out/idle.json
+
+      - name: Upload captures, difference maps and reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: parity-${{ runner.os }}
+          path: |
+            out/
+            app/src-tauri/Cargo.lock
+          if-no-files-found: warn

@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comptes Claude</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Design tokens. Light on :root, dark through data-theme (scoped, so both themes live on one page). */
+:root, [data-theme="light"] {
+  --page: #E6E7EA;
+  --surface: #FFFFFF;
+  --border: rgba(0, 0, 0, .09);
+  --hairline: rgba(0, 0, 0, .06);
+  --text: #17171A;
+  --text-2: #6C6C74;
+  --text-3: #9E9EA6;
+  --hover: rgba(0, 0, 0, .04);
+  --press: rgba(0, 0, 0, .07);
+  --accent: #5B5BD6;
+  --accent-soft: rgba(91, 91, 214, .08);
+  --accent-text: #4B4BC4;
+  --free: #18864B;
+  --free-rail: #2FB36A;
+  --free-soft: rgba(47, 179, 106, .12);
+  --full-rail: rgba(0, 0, 0, .22);
+  --track: rgba(0, 0, 0, .07);
+  --danger: #CE2C31;
+  --field: #F4F4F6;
+  --btn: #F1F1F3;
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .10), 0 12px 32px -8px rgba(0, 0, 0, .18), 0 2px 6px rgba(0, 0, 0, .05);
+  --av-s: 85%; --av-l: 93%; --av-ts: 52%; --av-tl: 40%;
+  --wall: #C7D0DA;
+  --menubar: rgba(255, 255, 255, .55);
+  --menubar-text: #111114;
+  --taskbar: #EEF0F3;
+  --taskbar-line: rgba(0, 0, 0, .07);
+  --notif-mac: rgba(246, 246, 248, .92);
+  --notif-win: #FBFBFB;
+  --ctrl-h: 32px;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --page: #0E0E10;
+  --surface: #1C1C1F;
+  --border: rgba(255, 255, 255, .09);
+  --hairline: rgba(255, 255, 255, .06);
+  --text: #EDEDEF;
+  --text-2: #A3A3AB;
+  --text-3: #75757D;
+  --hover: rgba(255, 255, 255, .05);
+  --press: rgba(255, 255, 255, .08);
+  --accent: #8D8FF5;
+  --accent-soft: rgba(141, 143, 245, .13);
+  --accent-text: #A6A8FF;
+  --free: #4CD98F;
+  --free-rail: #3CCB7F;
+  --free-soft: rgba(60, 203, 127, .14);
+  --full-rail: rgba(255, 255, 255, .30);
+  --track: rgba(255, 255, 255, .09);
+  --danger: #FF6B70;
+  --field: #2A2A2E;
+  --btn: #2C2C30;
+  --shadow: 0 0 0 .5px rgba(255, 255, 255, .10), 0 16px 40px -8px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4);
+  --av-s: 32%; --av-l: 23%; --av-ts: 80%; --av-tl: 78%;
+  --wall: #26303B;
+  --menubar: rgba(20, 20, 24, .42);
+  --menubar-text: #F2F2F4;
+  --taskbar: #1F1F21;
+  --taskbar-line: rgba(255, 255, 255, .07);
+  --notif-mac: rgba(40, 40, 44, .92);
+  --notif-win: #2B2B2D;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 13px;
+  font-feature-settings: "cv11", "ss03";
+  -webkit-font-smoothing: antialiased;
+  background: #D4D5D9;
+}
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+input { font: inherit; }
+
+.band { background: var(--page); padding: 40px 32px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: flex-start; }
+.stage { padding: 28px; display: flex; align-items: flex-start; justify-content: center; }
+.stage.wall { background: var(--wall); border-radius: 14px; margin: 20px 12px; }
+.break { flex-basis: 100%; height: 0; }
+
+/* ---------- Popover ---------- */
+.pop {
+  width: 360px; height: 420px;
+  background: var(--surface); color: var(--text);
+  border-radius: 12px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.head {
+  height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 8px 0 16px; border-bottom: 1px solid var(--hairline);
+}
+.head h1 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -.005em; }
+.icon-btn {
+  width: var(--ctrl-h); height: var(--ctrl-h); border-radius: 7px; display: grid; place-items: center; color: var(--text-2);
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.list { flex: 1; overflow: hidden; padding: 6px; }
+.sec {
+  height: 26px; display: flex; align-items: center; padding: 0 10px;
+  font-size: 11.5px; font-weight: 500; color: var(--text-3); letter-spacing: .01em;
+}
+.row {
+  position: relative; width: 100%; height: 52px; display: flex; align-items: center; gap: 12px;
+  padding: 0 10px; border-radius: 8px; transition: background .12s;
+}
+.row:hover { background: var(--hover); }
+.row:active { background: var(--press); }
+.row.active, .row.active:hover { background: var(--accent-soft); cursor: default; }
+.row.busy, .row.busy:hover { background: var(--hover); cursor: default; }
+.av {
+  position: relative; flex: none; width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center; font-weight: 600; font-size: 13px;
+  background: hsl(var(--h) var(--av-s) var(--av-l)); color: hsl(var(--h) var(--av-ts) var(--av-tl));
+  transition: opacity .15s;
+}
+.mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.email { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .15s; }
+.email .dom { color: var(--text-2); font-weight: 400; }
+.pill {
+  flex: none; height: 17px; padding: 0 6px; border-radius: 5px; display: inline-flex; align-items: center;
+  font-size: 10.5px; font-weight: 600; color: var(--accent-text); background: var(--accent-soft);
+  letter-spacing: .01em;
+}
+.row.active .pill { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.l2 { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.l2 .abs { color: var(--text-3); }
+.l2.err { color: var(--danger); }
+.right { flex: none; width: 52px; display: flex; justify-content: flex-end; align-items: center; }
+.meter { width: 52px; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.pct { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.meter.free .pct { color: var(--free); }
+.bar { width: 52px; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 2px; background: var(--full-rail); }
+.meter.free .bar i { background: var(--free-rail); }
+.dim .av { opacity: .45; }
+.dim .email { color: var(--text-2); }
+.dim { pointer-events: none; }
+.spin { width: 18px; height: 18px; animation: spin .8s linear infinite; color: var(--text-2); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.ok {
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--free-soft); color: var(--free); animation: pop .28s cubic-bezier(.3, 1.4, .5, 1);
+}
+@keyframes pop { from { transform: scale(.6); opacity: 0; } }
+.btn {
+  height: var(--ctrl-h); padding: 0 12px; border-radius: 7px; font-weight: 500; font-size: 12.5px;
+  background: var(--btn); color: var(--text); box-shadow: inset 0 0 0 .5px var(--border);
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+}
+.btn:hover { background: var(--press); }
+.right.wide { width: auto; }
+
+/* ---------- Lock screen ---------- */
+.lock { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; padding: 0 56px 12px; }
+.lock h2 { margin: 16px 0 22px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.lock form { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.field {
+  height: var(--ctrl-h); width: 100%; border-radius: 7px; border: 0; outline: 0; padding: 0 11px;
+  background: var(--field); color: var(--text); box-shadow: inset 0 0 0 .5px var(--border); font-size: 13px;
+}
+.field::placeholder { color: var(--text-3); }
+.field:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+.btn.primary { width: 100%; background: var(--accent); color: #fff; box-shadow: none; }
+[data-theme="dark"] .btn.primary { background: #6E70E6; }
+.btn.primary:hover { filter: brightness(1.06); }
+
+/* ---------- App icon ---------- */
+.appicon { flex: none; position: relative; border-radius: 22.5%; background: linear-gradient(180deg, #6667DE, #4F50C9); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.18); }
+.appicon svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+/* ---------- Menu bar (macOS) ---------- */
+.menubar {
+  width: 720px; height: 26px; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 10px 0 14px; white-space: nowrap; background: var(--menubar); color: var(--menubar-text);
+  backdrop-filter: blur(20px); border-radius: 8px; font-size: 13px;
+}
+.mb-left, .mb-right { display: flex; align-items: center; height: 100%; }
+.mb-left span { padding: 0 9px; font-weight: 500; }
+.mb-left span:first-child { font-weight: 700; padding-left: 0; }
+.mb-item { height: 22px; display: flex; align-items: center; gap: 5px; padding: 0 7px; border-radius: 5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.mb-item.ours { background: rgba(127, 127, 127, .18); }
+.mb-item svg { display: block; }
+
+/* ---------- Taskbar (Windows 11) ---------- */
+.taskwrap { position: relative; padding-top: 44px; }
+.taskbar {
+  width: 720px; height: 48px; display: flex; align-items: center; justify-content: space-between;
+  background: var(--taskbar); border-top: 1px solid var(--taskbar-line); color: var(--menubar-text);
+  border-radius: 0 0 8px 8px; padding: 0 10px 0 12px; position: relative;
+}
+.tb-center { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; }
+.tb-app { width: 40px; height: 40px; border-radius: 5px; display: grid; place-items: center; }
+.tb-app i { width: 24px; height: 24px; border-radius: 6px; background: var(--track); display: block; }
+.tb-right { display: flex; align-items: center; gap: 2px; height: 100%; }
+.tb-btn { height: 40px; min-width: 28px; padding: 0 7px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 5px; }
+.tb-btn.ours { background: rgba(127, 127, 127, .14); }
+.tb-btn.tb-clock { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.tip {
+  position: absolute; top: 0; transform: translateX(-50%); height: 32px; padding: 0 10px; display: flex; align-items: center; gap: 6px;
+  background: var(--notif-win); color: var(--text); border-radius: 6px; font-size: 12px; white-space: nowrap;
+  box-shadow: 0 0 0 .5px var(--border), 0 6px 16px rgba(0, 0, 0, .14);
+}
+.tip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---------- Notifications ---------- */
+.nmac {
+  width: 360px; display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 14px;
+  background: var(--notif-mac); color: var(--text); border-radius: 20px; backdrop-filter: blur(24px);
+  box-shadow: 0 0 0 .5px var(--border), 0 10px 30px -6px rgba(0, 0, 0, .25);
+}
+.nmac .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.nt { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nb { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.nb em { font-style: normal; color: var(--free); font-weight: 600; }
+.nmac .btn { border-radius: 999px; padding: 0 14px; background: rgba(127, 127, 127, .16); box-shadow: none; }
+.nwin {
+  width: 364px; padding: 12px 16px 16px; background: var(--notif-win); color: var(--text); border-radius: 8px;
+  box-shadow: 0 0 0 .5px var(--border), 0 12px 32px -6px rgba(0, 0, 0, .28);
+}
+.nw-head { height: 24px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.nw-head .sp { flex: 1; }
+.nw-body { display: flex; gap: 12px; margin: 10px 0 14px; align-items: center; }
+.nw-body .txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.nwin .btn { width: 100%; border-radius: 5px; }
+</style>
+</head>
+<body>
+
+<section class="band" data-theme="light" id="light"></section>
+<section class="band" data-theme="dark" id="dark"></section>
+
+<script>
+// Real measurement, 2026-12-02 03:10 Europe/Brussels.
+const NOW = new Date(2026, 11, 2, 3, 10);
+const ACCOUNTS = [
+  { id: "studio",   local: "studio",   domain: "@example.com",  initial: "S", hue: 18,  used: 100, reset: new Date(2026, 11, 2, 16, 0) },
+  { id: "bureau",   local: "bureau",   domain: "@example.com",  initial: "B", hue: 222, used: 19,  reset: new Date(2026, 11, 9, 0, 0) },
+  { id: "atelier",  local: "atelier",  domain: "@example.com",  initial: "A", hue: 272, used: 100, reset: new Date(2026, 11, 5, 3, 0) },
+  { id: "notes",    local: "notes",    domain: "@example.com",  initial: "N", hue: 190, used: 100, reset: new Date(2026, 11, 7, 0, 0) },
+  { id: "archives", local: "archives", domain: "@example.com",  initial: "A", hue: 332, used: 100, reset: new Date(2026, 11, 3, 18, 0) },
+  { id: "dev",      local: "dev",      domain: "@example.com",  initial: "D", hue: 42,  used: 100, reset: new Date(2026, 11, 3, 16, 0) },
+];
+const NNBSP = " ";
+const DAYS = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
+
+function rel(to) {
+  const mins = Math.round((to - NOW) / 60000);
+  if (mins < 60) return `${mins} min`;
+  if (mins < 24 * 60) {
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return m ? `${h} h ${String(m).padStart(2, "0")}` : `${h} h`;
+  }
+  const hours = Math.round(mins / 60), d = Math.floor(hours / 24), h = hours % 24;
+  return h ? `${d} j ${h} h` : `${d} j`;
+}
+function abs(to) {
+  const hm = `${String(to.getHours()).padStart(2, "0")}:${String(to.getMinutes()).padStart(2, "0")}`;
+  return to.toDateString() === NOW.toDateString() ? hm : `${DAYS[to.getDay()]} ${hm}`;
+}
+function sorted() {
+  const byReset = (a, b) => a.reset - b.reset;
+  return {
+    free: ACCOUNTS.filter(a => a.used < 100).sort(byReset),
+    full: ACCOUNTS.filter(a => a.used >= 100).sort(byReset),
+  };
+}
+
+const ICON = {
+  more: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>`,
+  spin: `<svg class="spin" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-opacity=".18" stroke-width="2"/><path d="M16 9a7 7 0 0 0-7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  check: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.3 4.9 8.6 9.5 3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+};
+// App glyph: two account discs, the front one taking over the back one.
+function appIcon(size) {
+  return `<span class="appicon" style="width:${size}px;height:${size}px"><svg viewBox="0 0 48 48">
+    <circle cx="19" cy="21" r="9" fill="#fff" fill-opacity=".38"/>
+    <circle cx="29" cy="27" r="9.5" fill="#fff" stroke="#5A5BD3" stroke-width="2.5"/></svg></span>`;
+}
+// Tray / menu bar glyph: quota ring around the initial, monochrome like a system template icon.
+function ring(letter, pct, size = 16) {
+  const r = 7.1, c = 2 * Math.PI * r, d = c * Math.min(pct, 100) / 100;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none">
+    <circle cx="8" cy="8" r="${r}" stroke="currentColor" stroke-opacity=".28" stroke-width="1.4"/>
+    <circle cx="8" cy="8" r="${r}" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"
+      stroke-dasharray="${d} ${c}" transform="rotate(-90 8 8)"/>
+    <text x="8" y="8" text-anchor="middle" dominant-baseline="central" font-family="Inter" font-weight="700" font-size="8.6" fill="currentColor">${letter}</text></svg>`;
+}
+
+// Determinate ring for the first sign-in (about a minute), accent coloured.
+function progRing(pct) {
+  const r = 8, c = 2 * Math.PI * r, d = c * pct / 100;
+  return `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" style="color:var(--accent)">
+    <circle cx="10" cy="10" r="${r}" stroke="var(--track)" stroke-width="2"/>
+    <circle cx="10" cy="10" r="${r}" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+      stroke-dasharray="${d} ${c}" transform="rotate(-90 10 10)"/></svg>`;
+}
+function meter(a) {
+  const free = a.used < 100;
+  return `<span class="meter ${free ? "free" : ""}"><span class="pct">${a.used}${NNBSP}%</span><span class="bar"><i style="width:${a.used}%"></i></span></span>`;
+}
+function line2(a) {
+  if (a.used < 100) return `Remise à zéro dans ${rel(a.reset)}`;
+  return `Libre dans ${rel(a.reset)} <span class="abs">· ${abs(a.reset)}</span>`;
+}
+
+// state: list | switching | success | firstlogin | error ; target = id of the clicked account
+function rowHTML(a, s) {
+  const isTarget = a.id === s.target && s.state !== "list";
+  const isActive = a.id === s.active;
+  const dim = (s.state === "switching" || s.state === "firstlogin") && !isTarget;
+  let l2 = line2(a), right = meter(a), extra = "", cls = "row";
+  if (isTarget && s.state === "switching") { l2 = "Claude redémarre…"; right = ICON.spin; cls += " busy"; }
+  if (isTarget && s.state === "success") { right = `<span class="ok">${ICON.check}</span>`; }
+  if (isTarget && s.state === "firstlogin") {
+    l2 = `Première connexion · ${s.left ?? 40}${NNBSP}s`; cls += " busy";
+    right = progRing(s.progress ?? 34);
+  }
+  if (isTarget && s.state === "error") {
+    l2 = `<span>Claude ne s’est pas rouvert</span>`;
+    right = `<span class="btn" data-retry>Réessayer</span>`;
+  }
+  if (isActive) cls += " active";
+  if (dim) cls += " dim";
+  return `<button class="${cls}" data-id="${a.id}">
+    <span class="av" style="--h:${a.hue}">${a.initial}</span>
+    <span class="mid"><span class="l1"><span class="email">${a.local}<span class="dom">${a.domain}</span></span>${isActive ? `<span class="pill">Actif</span>` : ""}</span>
+      <span class="l2${isTarget && s.state === "error" ? " err" : ""}">${l2}</span></span>
+    <span class="right${isTarget && s.state === "error" ? " wide" : ""}">${right}</span>${extra}</button>`;
+}
+
+function popHTML(s) {
+  if (s.state === "lock") {
+    return `<div class="lock">${appIcon(52)}<h2>Comptes Claude</h2>
+      <form data-unlock><input class="field" type="password" placeholder="Mot de passe" value="${s.typed ? "••••••••••" : ""}">
+      <button class="btn primary" type="submit">Déverrouiller</button></form></div>`;
+  }
+  const { free, full } = sorted();
+  return `<div class="head"><h1>Comptes Claude</h1><button class="icon-btn" aria-label="Menu">${ICON.more}</button></div>
+    <div class="list">
+      ${free.length ? `<div class="sec">${free.length > 1 ? "Libres" : "Libre"}</div>${free.map(a => rowHTML(a, s)).join("")}` : ""}
+      ${full.length ? `<div class="sec">Quota atteint</div>${full.map(a => rowHTML(a, s)).join("")}` : ""}
+    </div>`;
+}
+
+function mount(el, s) {
+  el._s = s;
+  el.innerHTML = popHTML(s);
+}
+
+// Interaction: click a row plays the switch; Réessayer replays it; the lock form opens the list.
+function play(el, id) {
+  const s0 = el._s;
+  if (s0.busy) return;
+  s0.busy = true;
+  mount(el, { ...s0, state: "switching", target: id, busy: true });
+  setTimeout(() => {
+    mount(el, { ...s0, state: "success", target: id, active: id, busy: true });
+    setTimeout(() => mount(el, { state: "list", active: id }), 1300);
+  }, 1700);
+}
+document.addEventListener("click", e => {
+  const pop = e.target.closest(".pop");
+  if (!pop) return;
+  const s = pop._s;
+  if (e.target.closest("[data-retry]")) { play(pop, s.target); return; }
+  const row = e.target.closest(".row");
+  if (row && s.state === "list" && row.dataset.id !== s.active) play(pop, row.dataset.id);
+});
+document.addEventListener("submit", e => {
+  const pop = e.target.closest(".pop");
+  if (!pop) return;
+  e.preventDefault();
+  mount(pop, { state: "list", active: "atelier" });
+});
+
+const SCREENS = [
+  ["1-liste",       { state: "list",       active: "atelier" }],
+  ["2-bascule",     { state: "switching",  active: "atelier", target: "bureau" }],
+  ["3-reussie",     { state: "success",    active: "bureau", target: "bureau" }],
+  ["4-mot-de-passe",{ state: "lock", typed: false }],
+  ["5-connexion",   { state: "firstlogin", active: "atelier", target: "bureau", left: 40, progress: 34 }],
+  ["6-erreur",      { state: "error",      active: "atelier", target: "bureau" }],
+];
+
+function trayScreens(theme) {
+  const active = ACCOUNTS.find(a => a.id === "atelier");
+  const mac = `<div class="stage wall" data-shot="${theme}-7-barre-mac"><div class="menubar">
+      <div class="mb-left"><span>Claude</span><span>Fichier</span><span>Édition</span><span>Affichage</span><span>Fenêtre</span><span>Aide</span></div>
+      <div class="mb-right">
+        <span class="mb-item ours">${ring(active.initial, active.used)}<span>100${NNBSP}%</span></span>
+        <span class="mb-item"><svg width="17" height="13" viewBox="0 0 17 13" fill="currentColor"><path d="M8.5 2.2c2.4 0 4.6.9 6.3 2.5l1-1.1A10.6 10.6 0 0 0 8.5.7 10.6 10.6 0 0 0 1.2 3.6l1 1.1a9.1 9.1 0 0 1 6.3-2.5Zm0 3.2c1.5 0 2.9.6 4 1.5l1-1.1a7.5 7.5 0 0 0-10 0l1 1.1c1.1-.9 2.5-1.5 4-1.5Zm0 3.1c.7 0 1.3.2 1.8.6L8.5 11 6.7 9.1c.5-.4 1.1-.6 1.8-.6Z"/></svg></span>
+        <span class="mb-item"><svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".5" y=".5" width="21" height="11" rx="3" stroke="currentColor" stroke-opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="1.6" fill="currentColor"/><path d="M23 4v4c.8-.3 1.3-1.1 1.3-2S23.8 4.3 23 4Z" fill="currentColor" fill-opacity=".45"/></svg></span>
+        <span class="mb-item"><svg width="15" height="13" viewBox="0 0 15 13" fill="none" stroke="currentColor" stroke-width="1.3"><rect x=".7" y=".7" width="13.6" height="4.6" rx="2.3"/><rect x=".7" y="7.7" width="13.6" height="4.6" rx="2.3"/><circle cx="3.6" cy="3" r="1.1" fill="currentColor"/><circle cx="11.4" cy="10" r="1.1" fill="currentColor"/></svg></span>
+        <span class="mb-item">mer. 2 déc. 03:10</span>
+      </div></div></div>`;
+  const win = `<div class="stage wall" data-shot="${theme}-7-barre-windows"><div class="taskwrap">
+      <div class="tip">atelier@example.com <b>100${NNBSP}%</b></div>
+      <div class="taskbar">
+        <div class="tb-center">${'<span class="tb-app"><i></i></span>'.repeat(4)}</div>
+        <span></span><div class="tb-right">
+          <span class="tb-btn"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5 6 4l3.5 3.5"/></svg></span>
+          <span class="tb-btn ours">${ring(active.initial, active.used)}</span>
+          <span class="tb-btn">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 6.2a8.5 8.5 0 0 1 12 0M4.1 8.4a5.5 5.5 0 0 1 7.8 0M6.2 10.6a2.5 2.5 0 0 1 3.6 0"/><circle cx="8" cy="12.8" r=".6" fill="currentColor"/></svg>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 5.8a3 3 0 0 1 0 4.4M12.3 4a5.5 5.5 0 0 1 0 8"/></svg>
+            <svg width="20" height="16" viewBox="0 0 20 16" fill="none"><rect x="1" y="4" width="15" height="8" rx="2" stroke="currentColor" stroke-width="1.2"/><rect x="2.8" y="5.8" width="9" height="4.4" rx=".8" fill="currentColor"/><path d="M17.5 6.5v3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+          </span>
+          <span class="tb-btn tb-clock"><span>03:10</span><span>02/12/2026</span></span>
+        </div></div></div></div>`;
+  return mac + win;
+}
+function notifScreens(theme) {
+  const mac = `<div class="stage wall" data-shot="${theme}-8-notif-mac"><div class="nmac">${appIcon(38)}
+      <div class="txt"><span class="nt">atelier@ est plein</span><span class="nb">bureau@ est libre (<em>19${NNBSP}%</em>)</span></div>
+      <button class="btn">Basculer</button></div></div>`;
+  const win = `<div class="stage wall" data-shot="${theme}-8-notif-windows"><div class="nwin">
+      <div class="nw-head">${appIcon(16)}<span>Comptes Claude</span><span class="sp"></span>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.1"/><circle cx="8" cy="8" r="1.1"/><circle cx="12.5" cy="8" r="1.1"/></svg>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="m4.5 4.5 7 7m0-7-7 7"/></svg></div>
+      <div class="nw-body">${appIcon(40)}<div class="txt"><span class="nt">atelier@ est plein</span><span class="nb">bureau@ est libre (<em>19${NNBSP}%</em>)</span></div></div>
+      <button class="btn">Basculer</button></div></div>`;
+  return mac + win;
+}
+
+for (const theme of ["light", "dark"]) {
+  const band = document.getElementById(theme);
+  band.innerHTML = SCREENS.map(([name], i) =>
+      `<div class="stage" data-shot="${theme}-${name}"><div class="pop" data-i="${i}"></div></div>${i === 2 ? '<div class="break"></div>' : ""}`).join("")
+    + `<div class="break"></div>` + trayScreens(theme)
+    + `<div class="break"></div>` + notifScreens(theme);
+  band.querySelectorAll(".pop").forEach(el => mount(el, { ...SCREENS[el.dataset.i][1] }));
+}
+// Centre each Windows tooltip over the tray icon it describes.
+function placeTips() {
+  document.querySelectorAll(".taskwrap").forEach(w => {
+    const icon = w.querySelector(".tb-btn.ours").getBoundingClientRect();
+    w.querySelector(".tip").style.left = `${icon.left + icon.width / 2 - w.getBoundingClientRect().left}px`;
+  });
+}
+placeTips();
+document.fonts.ready.then(placeTips);
+</script>
+</body>
+</html>

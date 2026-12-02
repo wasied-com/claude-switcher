@@ -20,7 +20,6 @@ const STROKE: f32 = 1.4;
 const TRACK_ALPHA: f32 = 0.28;
 const GAP: f32 = 5.0;
 const LETTER_SIZE: f32 = 8.6;
-const TWO_LETTER_SIZE: f32 = 6.4;
 const TITLE_SIZE: f32 = 13.0;
 
 pub struct Art {
@@ -155,7 +154,7 @@ pub fn draw(initials: &str, percent: u32, title: Option<&str>, scale: f32, color
 
     // Initials, centred on the "central" baseline of SVG: the middle of the ascent-descent box.
     if !initials.is_empty() {
-        let size = if initials.chars().count() > 1 { TWO_LETTER_SIZE } else { LETTER_SIZE };
+        let size = LETTER_SIZE;
         let (asc, desc) = ascent_descent_em(&bold);
         let baseline = 8.0 + (asc - desc) / 2.0 * size;
         let w = text_width(&bold, size, initials);

@@ -1,4 +1,4 @@
-//! Data of the backend contract (`GET /v1/accounts`) and the rules derived from it: tray initials, the account to
+//! Data of the backend contract (`GET /v1/accounts`) and the rules derived from it: tray initial, the account to
 //! suggest when the active one is full.
 
 use serde::{Deserialize, Serialize};
@@ -49,35 +49,16 @@ impl Account {
     }
 }
 
-/// Initials of an account for the tray icon: one letter, or two when another account starts with the same letter
-/// (spam and support give SP and SU, contact gives C).
+/// Initial of an account for the tray icon: the first letter of the address, upper case, exactly as the validated
+/// mockup draws it (spam and support both give "S", told apart by their colour). The backend's `initials` field is
+/// ignored on purpose: the mockup is the visual contract.
 pub fn tray_initials(accounts: &[Account], id: &str) -> String {
-    let Some(account) = accounts.iter().find(|a| a.id == id) else {
-        return String::new();
-    };
-    let letters: Vec<char> = account
-        .local()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_uppercase)
-        .collect();
-    let Some(first) = letters.first().copied() else {
-        return String::new();
-    };
-    let shared = accounts.iter().any(|other| {
-        other.id != account.id
-            && other
-                .local()
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .and_then(|c| c.to_uppercase().next())
-                == Some(first)
-    });
-    if shared {
-        letters.iter().take(2).collect()
-    } else {
-        first.to_string()
-    }
+    accounts
+        .iter()
+        .find(|a| a.id == id)
+        .and_then(|a| a.local().chars().find(|c| c.is_alphanumeric()))
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
 }
 
 /// The account to suggest instead of a full one: the least used free account.
@@ -143,10 +124,11 @@ mod tests {
     }
 
     #[test]
-    fn two_letters_only_when_the_first_one_is_shared() {
-        let a = sample();
-        assert_eq!(tray_initials(&a, "3"), "SP");
-        assert_eq!(tray_initials(&a, "5"), "SU");
+    fn one_letter_as_in_the_mockup_even_when_shared() {
+        let mut a = sample();
+        a[1].initials = Some("XY".into());
+        assert_eq!(tray_initials(&a, "3"), "S");
+        assert_eq!(tray_initials(&a, "5"), "S");
         assert_eq!(tray_initials(&a, "2"), "C");
         assert_eq!(tray_initials(&a, "4"), "N");
         assert_eq!(tray_initials(&a, "unknown"), "");
