@@ -105,6 +105,18 @@ describe("subscription_status", () => {
     await putQuota(unknown);
     expect(await statusOf(d.token, UUIDS.a)).toBe("unknown");
   });
+
+  it("is updated even when the usage reading of the entry is older than the stored one", async () => {
+    const d = await enroll();
+    await putQuota(quotaBody());
+    expect(await statusOf(d.token, UUIDS.a)).toBe("unknown");
+    const older = quotaBody({}, Date.now() - 3_600_000);
+    older.accounts[0] = { ...older.accounts[0]!, weekly_pct: 1, subscription_status: "canceled" } as any;
+    await putQuota(older);
+    const a = (await call("GET", "/v1/accounts", { token: d.token })).body.accounts.find((x: any) => x.id === UUIDS.a);
+    expect(a.weekly_pct).toBe(100); // the older usage is still ignored
+    expect(a.subscription_status).toBe("canceled");
+  });
 });
 
 describe("GET /v1/accounts", () => {
