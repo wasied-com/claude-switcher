@@ -12,7 +12,10 @@
 #   -Phase email -Email <address>   from the launched app to the "check your mail" screen -> RESULT SENT
 #   -Phase code                     the code is read from STDIN (never an argument), typed and validated -> RESULT TYPED
 # Output: free diagnostic lines, never a secret; the LAST line is `RESULT SENT`, `RESULT TYPED` or `RESULT FAIL <why>`.
-# Exit code 0 with a RESULT SENT/TYPED, 1 otherwise.
+# Exit code 0 with a RESULT SENT/TYPED, 1 otherwise. Every line goes straight to the process stdout ([Console]::Out),
+# NEVER through the pipeline: a Write-Output inside a function becomes part of its return value (2026-12-02: the
+# "not seen" line of Wait-Screen made its $null result truthy, so a missing field crashed later on a null method
+# instead of failing with "e-mail field not seen").
 param(
     [Parameter(Mandatory)][ValidateSet('email', 'code')][string]$Phase,
     [string]$Email = '',
@@ -28,8 +31,9 @@ $ErrorActionPreference = 'Stop'
 if ($Budget -le 0) { $Budget = if ($Phase -eq 'email') { 100 } else { 50 } }
 $script:Deadline = (Get-Date).AddSeconds($Budget)
 
-function Say { param([string]$m) Write-Output ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) }
-function Done { param([string]$text, [int]$code) Write-Output "RESULT $text"; exit $code }
+function Out-Line { param([string]$line) [Console]::Out.WriteLine($line); [Console]::Out.Flush() }
+function Say { param([string]$m) Out-Line ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) }
+function Done { param([string]$text, [int]$code) Out-Line "RESULT $text"; exit $code }
 function Fail { param([string]$why) Done "FAIL $why" 1 }
 function Expired { return ((Get-Date) -gt $script:Deadline) }
 
@@ -54,6 +58,7 @@ public class LoginNative {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
 }
 '@
 }
@@ -95,11 +100,26 @@ function Set-Topmost { param([bool]$on)
     }
 }
 
+# A MINIMIZED Chromium window has no web content in its accessibility tree, and the tree does not come back while it
+# stays minimized: only the frame (14 to 16 nodes, no Chrome_RenderWidgetHostHWND child), whatever WM_GETOBJECT is
+# sent. Measured 2026-12-02 on Claude 18.19841 (wasiedpc, fresh app, concierge stopped): minimized before the first
+# read = 16 nodes for good; after ShowWindow(SW_SHOWNOACTIVATE) = 185 nodes within 10 s. That was the failure on a
+# user's PC whose Claude window sat minimized on the sign-in page. Restored WITHOUT activation: no focus is taken.
+function Restore-Minimized {
+    foreach ($w in @(Get-AppWindows)) {
+        if ([LoginNative]::IsIconic($w.H)) {
+            [void][LoginNative]::ShowWindow($w.H, 4)
+            Say ('window was minimized, restored without activation: ' + $w.T)
+        }
+    }
+}
+
 # The accessibility tree of the main window as flat records (read once, searched many times: COM calls are slow).
 function Get-Screen {
     $win = Get-AppWindows | Where-Object { $_.T -match $WindowPattern } | Select-Object -First 1
     if (-not $win) { $win = Get-AppWindows | Select-Object -First 1 }
     if (-not $win) { return $null }
+    if ([LoginNative]::IsIconic($win.H)) { Restore-Minimized; Start-Sleep -Milliseconds 1500 }
     # Wake the Chromium tree: WM_GETOBJECT to the window AND to each child (concierge, 2026-09-06).
     $children = New-Object System.Collections.ArrayList
     $cb = [LoginNative+EnumProc]{ param($h, $p) [void]$children.Add($h); return $true }
@@ -241,6 +261,7 @@ $SentText = '(?i)(lien envoy|cliquez sur le lien|sent you|check your email|v.rif
 
 try {
     if (-not (Get-AppProcs).Count) { Fail 'app not running' }
+    Restore-Minimized
     Set-Topmost $true
 
     if ($Phase -eq 'email') {

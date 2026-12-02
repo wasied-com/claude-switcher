@@ -4,6 +4,9 @@
 #   then, 3 s later, the code field (id code) and "Verifier l'adresse e-mail".
 # Everything the screen receives is appended to the file given by -Out (`ready`, `email=...`, `code=...`, `verify`).
 # -Mode broken: a window with a sentence only (no button, no field) to test the failure path.
+# -Mode minimized: the full screens in a window that starts MINIMIZED and, like Chromium, exposes no control while it
+# is minimized (2026-12-02: Claude 18 shows only its frame then); `restored` is logged when it comes back, and
+# `activated after restore` if anything gave it the focus afterwards (the script must not).
 # ASCII only (Windows PowerShell 5.1 reads a script without a BOM as ANSI): accents are written with [char] codes.
 param([string]$Mode = 'full', [Parameter(Mandatory)][string]$Out)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -54,6 +57,23 @@ $sent = New-Label 'sent' ('Pour continuer, cliquez sur le lien envoy' + $e1 + ' 
 $code = New-Field 'code' ('Saisissez le code de v' + $e1 + 'rification') 260
 $verify = New-Button 'verify' ("V" + $e1 + "rifier l'adresse e-mail") 300
 foreach ($c in $email, $next, $sent, $code, $verify) { $c.Visible = $false }
+
+if ($Mode -eq 'minimized') {
+    # No control while minimized; the first screen (cookie banner, Commencer) appears when the window is restored.
+    $script:wasRestored = $false
+    $form.TopMost = $false
+    $form.WindowState = 'Minimized'
+    $form.Add_Resize({
+            if ($form.WindowState -eq 'Minimized') { return }
+            if (-not $script:wasRestored) {
+                $script:wasRestored = $true
+                $cookies.Visible = $true; $start.Visible = $true
+                Log 'restored'
+            }
+        })
+    $form.Add_Activated({ if ($script:wasRestored) { Log 'activated after restore' } })
+    $cookies.Visible = $false; $start.Visible = $false
+}
 
 $cookies.Add_Click({ $cookies.Visible = $false; Log 'cookies' })
 $start.Add_Click({ $start.Visible = $false; $email.Visible = $true; $next.Visible = $true; Log 'start' })

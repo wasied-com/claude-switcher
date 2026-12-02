@@ -70,10 +70,27 @@ try {
     $started = Get-Date
     $r = Invoke-Login @('-Phase', 'email', '-Email', 'someone@example.test', '-Budget', '14')
     Check ($r.Code -eq 1 -and $r.Last -like 'RESULT FAIL*') 'a missing sign-in screen is RESULT FAIL, exit 1'
+    # The exact verdict, not a crash further on (2026-12-02: a diagnostic line leaked into the return value of
+    # Wait-Screen, so the script went on and died on a null method).
+    Check ($r.Last -eq 'RESULT FAIL sign-in screen not seen') 'the failure names the missing screen'
+    Check ($r.Text -match 'not seen: sign-in screen') 'the not seen diagnostic is printed'
+    Check ($r.Text -notmatch '(?i)null|expression') 'no null method error'
     Check (((Get-Date) - $started).TotalSeconds -lt 60) 'the failure comes within the budget'
     Stop-Process -Id $fx.Proc.Id -Force -ErrorAction SilentlyContinue
 
-    # 4. Bad input is refused before anything is touched.
+    # 4. A MINIMIZED window (no control in its tree, like Chromium) is restored without activation and the path goes on.
+    $fx = Start-Fixture 'minimized'
+    $script:procName = $fx.Proc.ProcessName
+    $r = Invoke-Login @('-Phase', 'email', '-Email', 'someone@example.test', '-Budget', '100')
+    Check ($r.Code -eq 0 -and $r.Last -eq 'RESULT SENT') 'a minimized window: phase email ends with RESULT SENT'
+    $events = @(Get-Content -LiteralPath $fx.Out)
+    Check ($events -contains 'restored') 'the minimized window was restored'
+    Check (-not ($events -contains 'activated after restore')) 'the restored window was not activated'
+    Check ($events -contains 'email=someone@example.test') 'a minimized window: the address reached the field'
+    Check ($r.Text -match 'restored without activation') 'the restore is printed'
+    Stop-Process -Id $fx.Proc.Id -Force -ErrorAction SilentlyContinue
+
+    # 5. Bad input is refused before anything is touched.
     $r = Invoke-Login @('-Phase', 'email', '-Email', 'not-an-address')
     Check ($r.Last -like 'RESULT FAIL*') 'a bad address is refused'
     $r = Invoke-Login @('-Phase', 'code') 'x'
