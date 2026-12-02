@@ -11,9 +11,9 @@
 // 1. Serves the mockup (fonts from the app's own copy) on 127.0.0.1 and starts the app with
 //    `--parity <out>/raw --fixture <file> --mockup <url>`: it renders the 6 popover states and the 2 notifications
 //    of the mockup, light and dark, in its real webview (WKWebView on macOS, WebView2 on Windows) at a device scale
-//    factor of 2, captures each one and draws its tray icons; then it opens the mockup page in the same webview once
-//    per shot (`?shot=<name>`: the page isolates that shot at the top left corner and reports its box here), captures
-//    it into `<out>/raw/mockup/`, and quits.
+//    factor of 2, captures each one and draws its tray icons; then it opens the mockup page in the same webview and,
+//    shot by shot, has it isolate the shot at the top left corner (the page reports the shot's box here), captures it
+//    into `<out>/raw/mockup/`, and quits.
 // 2. Compares each capture with the mockup shot of the same name, cropped to the shot's box, and each tray icon with
 //    the tray references (`<reference>/tray/`).
 // 3. Writes `<out>/diff/<name>.png` (red = layout gap, yellow = glyph smoothing), `<out>/real/<name>.png` (the
@@ -46,29 +46,35 @@ const raw = path.join(out, "raw");
 const boxesFile = path.join(out, "mockup-boxes.json");
 
 /**
- * Isolates the shot named by `?shot=` at the top left corner of the page: every element off its path is hidden and
- * its ancestors lose their padding, margins and centring (nothing inside the shot changes), then the shot's box is
- * sent to the bench once the fonts are in and two frames are painted. Animations are frozen and pinned at the same
- * instant as in the app (common.js `pinAnimations`).
+ * The page loads once, tells the bench (`/ready/__page`) once its fonts are in, and exposes `__shot(name)`, which the
+ * app calls for each shot (one page for all shots: a navigation per shot let WKWebView hand back the paint of an
+ * earlier page). `__shot` undoes the previous isolation, then isolates the named shot at the top left corner: every
+ * element off its path is hidden and its ancestors lose their padding, margins and centring (nothing inside the shot
+ * changes); it pins the animations at the same instant as the app (common.js `pinAnimations`) and, two frames later,
+ * sends the shot's box to the bench (`/ready/<name>`). Animations are frozen as for the shots.
  */
 const ISOLATE = `<style>*{animation-play-state:paused!important;animation-delay:-0.3s!important}html,body{overflow:hidden}</style>
 <script>
-(async () => {
-  const name = new URLSearchParams(location.search).get("shot");
-  if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r, { once: true }));
-  await document.fonts.ready;
-  const el = document.querySelector('[data-shot="' + CSS.escape(name) + '"]');
-  if (!el) { await fetch("/ready/" + encodeURIComponent(name), { method: "POST", body: "{}" }); return; }
-  for (let n = el; n.parentElement; n = n.parentElement) {
-    const p = n.parentElement;
-    for (const s of p.children) if (s !== n && !["HEAD", "STYLE", "SCRIPT"].includes(s.tagName)) s.style.display = "none";
-    Object.assign(p.style, { margin: "0", padding: "0", border: "0", gap: "0", justifyContent: "flex-start", alignItems: "flex-start" });
-  }
-  el.style.margin = "0";
-  for (const a of document.getAnimations()) if ("animationName" in a) { a.pause(); a.currentTime = 0; }
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  const b = el.getBoundingClientRect();
-  await fetch("/ready/" + encodeURIComponent(name), { method: "POST", body: JSON.stringify({ x: b.left, y: b.top, width: b.width, height: b.height }) });
+(() => {
+  const touched = [];
+  const keep = (el, style) => { touched.push([el, el.getAttribute("style")]); Object.assign(el.style, style); };
+  const report = (name, box) => fetch("/ready/" + encodeURIComponent(name), { method: "POST", body: JSON.stringify(box) });
+  window.__shot = async name => {
+    for (const [el, old] of touched.splice(0).reverse()) old === null ? el.removeAttribute("style") : el.setAttribute("style", old);
+    const el = document.querySelector('[data-shot="' + CSS.escape(name) + '"]');
+    if (!el) return report(name, {});
+    for (let n = el; n.parentElement; n = n.parentElement) {
+      const p = n.parentElement;
+      for (const s of p.children) if (s !== n && !["HEAD", "STYLE", "SCRIPT"].includes(s.tagName)) keep(s, { display: "none" });
+      keep(p, { margin: "0", padding: "0", border: "0", gap: "0", justifyContent: "flex-start", alignItems: "flex-start" });
+    }
+    keep(el, { margin: "0" });
+    for (const a of document.getAnimations()) if ("animationName" in a) { a.pause(); a.currentTime = 0; }
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const b = el.getBoundingClientRect();
+    return report(name, { x: b.left, y: b.top, width: b.width, height: b.height });
+  };
+  addEventListener("load", async () => { await document.fonts.ready; report("__page", {}); });
 })();
 </script>`;
 

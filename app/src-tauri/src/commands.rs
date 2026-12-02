@@ -147,8 +147,8 @@ pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
     Ok(())
 }
 
-/// End of the app's own captures. With `--mockup <url>`, the reference comes next, in the same webview: for each
-/// capture, the mockup page served at `url` (by the bench, `tools/parity/run.mjs`) is opened with `?shot=<name>`, it
+/// End of the app's own captures. With `--mockup <url>`, the reference comes next, in the same webview: the mockup
+/// page served at `url` (by the bench, `tools/parity/run.mjs`) is opened once; for each capture, `__shot(<name>)`
 /// isolates that shot at the top left corner and tells the bench it is ready, and the webview is captured into
 /// `<dir>/mockup/<name>.png`. Same engine, same version, same scale on both sides: what differs is the markup and CSS.
 #[tauri::command]
@@ -162,6 +162,21 @@ pub async fn parity_done(app: AppHandle, window: WebviewWindow) {
         eprintln!("parity: {e}");
     }
     app.exit(if result.is_ok() { 0 } else { 1 });
+}
+
+/// Waits until the mockup page has reported `url` to the bench (20 s at most).
+async fn wait_ready(http: &reqwest::Client, url: tauri::Url) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let answer = http.get(url.clone()).send().await;
+        if answer.is_ok_and(|r| r.status().is_success()) {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the mockup page never reported {url}"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn parity_mockup(window: &WebviewWindow, out: &Path, page: &str) -> Result<(), String> {
@@ -179,22 +194,16 @@ async fn parity_mockup(window: &WebviewWindow, out: &Path, page: &str) -> Result
     let base = tauri::Url::parse(page).map_err(|e| e.to_string())?;
     crate::api::install_tls();
     let http = reqwest::Client::new();
+    let ready = |name: &str| base.join(&format!("/ready/{name}")).map_err(|e| e.to_string());
+    window.navigate(base.clone()).map_err(|e| e.to_string())?;
+    wait_ready(&http, ready("__page")?).await?;
     for name in names {
-        let mut url = base.clone();
-        url.query_pairs_mut().append_pair("shot", &name);
-        window.navigate(url).map_err(|e| e.to_string())?;
-        let ready = base.join(&format!("/ready/{name}")).map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let answer = http.get(ready.clone()).send().await;
-            if answer.is_ok_and(|r| r.status().is_success()) {
-                break;
-            }
-            if Instant::now() > deadline {
-                return Err(format!("the mockup shot {name} never got ready"));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let call = format!(
+            "window.__shot({})",
+            serde_json::to_string(&name).map_err(|e| e.to_string())?
+        );
+        window.eval(&call).map_err(|e| e.to_string())?;
+        wait_ready(&http, ready(&name)?).await?;
         let png = snapshot::capture_stable(window)?;
         std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())?;
     }
