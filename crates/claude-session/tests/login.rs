@@ -68,7 +68,7 @@ impl LoginUi for FakeUi {
         assert_eq!(code, CODE);
         let account = match self.on_code {
             OnCode::Nothing => return Ok(()),
-            OnCode::SignIn | OnCode::SignInWithoutTokens => self.target,
+            OnCode::SignIn | OnCode::SignInWithoutTokens | OnCode::SignInWithoutUuid => self.target,
             OnCode::SignInAsOther => self.other,
         };
         let fresh = config_for(account, "NEW", false);
@@ -76,7 +76,11 @@ impl LoginUi for FakeUi {
             serde_json::from_slice(&std::fs::read(&self.env_profile.config).unwrap()).unwrap();
         for k in claude_session::ACCOUNT_KEYS {
             match fresh.get(k) {
-                Some(v) if !(matches!(self.on_code, OnCode::SignInWithoutTokens) && k.starts_with("oauth:")) => {
+                Some(v)
+                    if !(matches!(self.on_code, OnCode::SignInWithoutTokens | OnCode::SignInWithoutUuid)
+                        && k.starts_with("oauth:"))
+                        && !(matches!(self.on_code, OnCode::SignInWithoutUuid) && k == "lastKnownAccountUuid") =>
+                {
                     cfg[k] = v.clone();
                 }
                 _ => {
@@ -109,8 +113,15 @@ impl LoginUi for FakeUi {
                 });
             }
         }
-        self.app
-            .log("main.log", &format!("signed in accountId={account}"));
+        if matches!(self.on_code, OnCode::SignInWithoutUuid) {
+            self.app.log(
+                "main.log",
+                &format!("[account] Login-state transition (loggedOut: true -> false, uuid: <none> -> {account})"),
+            );
+        } else {
+            self.app
+                .log("main.log", &format!("signed in accountId={account}"));
+        }
         self.app
             .log("main.log", "claude.ai account active and logged in");
         Ok(())
@@ -596,6 +607,22 @@ fn a_sign_in_without_tokens_yet_is_confirmed_by_the_journal_and_copied() {
         let b = r.env.vault().load(uuid(UUID_B)).unwrap();
         assert_eq!(b.cookies, cookie_bytes("NEW"));
         assert!(!b.keys.has_tokens());
+        assert!(r.env.app.running());
+    }
+}
+
+#[test]
+fn a_sign_in_the_app_has_not_written_in_config_yet_is_proven_by_the_journal() {
+    for layout in [Layout::Windows, Layout::Mac] {
+        let r = rig(layout, 1, OnCode::SignInWithoutUuid);
+        r.env
+            .switcher
+            .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
+            .expect("the journal names the target: the sign-in is valid");
+        // the uuid is written for the app and the copy
+        assert_eq!(r.env.config_json()["lastKnownAccountUuid"], json!(UUID_B));
+        let b = r.env.vault().load(uuid(UUID_B)).unwrap();
+        assert_eq!(b.account, uuid(UUID_B));
         assert!(r.env.app.running());
     }
 }

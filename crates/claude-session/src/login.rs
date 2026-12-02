@@ -463,6 +463,13 @@ impl Switcher {
                 }),
             );
         }
+        // The app may not have written the account uuid yet (see verify_login): the sign-in was proven, write it.
+        let p = self.vault().profile();
+        if let Ok(keys) = p.account_keys()
+            && keys.uuid().is_none()
+        {
+            let _ = config::merge_account_keys(&p.config, &keys.with_uuid(target));
+        }
         if let Err(e) = self.vault().save_current_closed() {
             let msg = e.to_string();
             return Err(
@@ -530,12 +537,13 @@ impl Switcher {
         loop {
             let running = self.running();
             let uuid = self.vault().profile().try_current_account().ok().flatten();
-            let scan = journal::scan(self.vault().profile(), since);
-            if running && uuid == Some(target) && scan.logged_in {
+            let scan = journal::scan_account(self.vault().profile(), since, Some(target));
+            let account_ok = uuid == Some(target) || (uuid.is_none() && scan.account_mentioned);
+            if running && account_ok && scan.logged_in {
                 return true;
             }
             if (scan.signed_out && start.elapsed() >= Duration::from_secs(20))
-                || (running && uuid.is_none())
+                || (running && uuid.is_none() && !scan.account_mentioned && start.elapsed() >= Duration::from_secs(20))
             {
                 return false;
             }
@@ -626,8 +634,11 @@ impl Switcher {
             // Recent app versions (Windows MSIX 18.x, measured 2026-12-02) sign in with the session cookie and issue
             // the tokens only later, on demand: the journal line "account active and logged in" after the code was
             // typed, with the target in config.json, is then the proof.
+            // The same versions may not write lastKnownAccountUuid at once: the journal line of the sign-in that names
+            // the target ("Login-state transition ... -> <uuid>") stands for it while the key is absent.
+            let account_ok = uuid == Some(target) || (uuid.is_none() && scan.account_mentioned);
             if running
-                && uuid == Some(target)
+                && account_ok
                 && ((tokens && (scan.logged_in || scan.account_mentioned)) || scan.logged_in)
             {
                 return Ok(());

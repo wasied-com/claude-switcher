@@ -56,6 +56,13 @@ impl AccountKeys {
         &self.entries
     }
 
+    /// Same keys with `lastKnownAccountUuid` set to `account` (recent app versions sign in without writing it at once).
+    pub(crate) fn with_uuid(mut self, account: Uuid) -> AccountKeys {
+        self.entries
+            .insert(KEY_ACCOUNT_UUID.to_string(), Value::String(account.to_string()));
+        self
+    }
+
     /// The account uuid, when present and well formed.
     pub fn uuid(&self) -> Option<Uuid> {
         self.entries
