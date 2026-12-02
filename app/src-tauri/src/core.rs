@@ -1,0 +1,324 @@
+//! State of the app and what changes it: refresh from the backend, unlock, switch. Every change is pushed to the
+//! popover (`state` event) and to the tray icon.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::api::{Api, ApiError, Fixture, LoginStatus};
+use crate::engine::{Engine, Progress, SignInCodes, SwitchError};
+use crate::model::{full_notice, Account};
+use crate::{token, tray, ui};
+
+/// How the app was started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The normal app.
+    Live,
+    /// `--demo <state>`: fixed data, one state shown and kept open (captures, review).
+    Demo { screen: String, theme: Option<String> },
+    /// `--parity <dir>`: renders every mockup state and writes the captures into `dir`, then quits.
+    Parity { out: PathBuf },
+}
+
+/// Operation in progress, as the popover draws it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Op {
+    #[default]
+    Idle,
+    Switching { target: String },
+    #[serde(rename = "firstlogin")]
+    FirstLogin { target: String, left: u32, progress: u8 },
+    Success { target: String },
+    Error { target: String, message: String },
+}
+
+impl Op {
+    pub fn busy(&self) -> bool {
+        matches!(self, Op::Switching { .. } | Op::FirstLogin { .. })
+    }
+}
+
+#[derive(Default)]
+pub struct Model {
+    pub accounts: Vec<Account>,
+    pub active: Option<String>,
+    pub op: Op,
+    pub locked: bool,
+    pub last_refresh: Option<Instant>,
+}
+
+/// What the popover receives (`snapshot` command, `state` event).
+#[derive(Clone, Debug, Serialize)]
+pub struct Snapshot {
+    pub locked: bool,
+    pub accounts: Vec<Account>,
+    pub active: Option<String>,
+    pub op: Op,
+    /// Fixed clock of the demo data (no backend): the page shows the delays as of this time.
+    pub clock: Option<String>,
+}
+
+pub struct AppState {
+    pub model: Mutex<Model>,
+    pub api: Api,
+    pub engine: Arc<dyn Engine>,
+    pub token: Mutex<Option<String>>,
+    pub mode: Mode,
+    pub fixture: Fixture,
+    /// Account the "full" notification was last shown for, so it is shown once per account and per filling.
+    pub warned: Mutex<Option<String>>,
+}
+
+impl AppState {
+    pub fn snapshot(&self) -> Snapshot {
+        let m = self.model.lock().expect("model lock");
+        Snapshot {
+            locked: m.locked,
+            accounts: m.accounts.clone(),
+            active: m.active.clone(),
+            op: m.op.clone(),
+            clock: (!self.api.is_live()).then(|| self.fixture.now.clone()),
+        }
+    }
+
+    fn token(&self) -> Option<String> {
+        self.token.lock().ok()?.clone()
+    }
+}
+
+pub fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
+    app.state::<AppState>()
+}
+
+/// Pushes the current state to the popover and the tray icon.
+pub fn publish(app: &AppHandle) {
+    let snap = state(app).snapshot();
+    let _ = app.emit("state", &snap);
+    tray::update(app, &snap);
+}
+
+/// Refreshes the accounts from the backend (every 5 min and when the popover opens).
+pub async fn refresh(app: AppHandle) {
+    let st = state(&app);
+    if st.model.lock().map(|m| m.locked).unwrap_or(true) {
+        return;
+    }
+    let Some(token) = st.token() else { return };
+    match st.api.accounts(&token).await {
+        Ok(res) => {
+            let engine_active = st.engine.active_account();
+            if let Ok(mut m) = st.model.lock() {
+                m.accounts = res.accounts;
+                if engine_active.is_some() {
+                    m.active = engine_active;
+                }
+                m.last_refresh = Some(Instant::now());
+            }
+            publish(&app);
+            warn_if_full(&app);
+        }
+        Err(ApiError::Unauthorized) => {
+            // The device was revoked: back to the password.
+            if st.api.is_live() {
+                token::forget();
+            }
+            if let Ok(mut t) = st.token.lock() {
+                *t = None;
+            }
+            if let Ok(mut m) = st.model.lock() {
+                m.locked = true;
+            }
+            publish(&app);
+        }
+        // Unreachable backend: the last known data stays on screen.
+        Err(_) => {}
+    }
+}
+
+pub fn refresh_soon(app: &AppHandle) {
+    tauri::async_runtime::spawn(refresh(app.clone()));
+}
+
+/// Shows the "account full" notification when the active account is full and another one is free, once per filling.
+fn warn_if_full(app: &AppHandle) {
+    let st = state(app);
+    let (notice, active) = {
+        let m = st.model.lock().expect("model lock");
+        let Some(active) = m.active.clone() else { return };
+        if m.op.busy() {
+            return;
+        }
+        (full_notice(&m.accounts, &active), active)
+    };
+    let mut warned = st.warned.lock().expect("warned lock");
+    match notice {
+        Some(notice) if warned.as_deref() != Some(active.as_str()) => {
+            *warned = Some(active);
+            drop(warned);
+            ui::show_toast(app, &notice);
+        }
+        Some(_) => {}
+        None => *warned = None,
+    }
+}
+
+/// Unlocks the app with the shared password: the backend gives a device token, kept in the system store.
+pub async fn unlock(app: AppHandle, password: String) -> Result<(), String> {
+    let st = state(&app);
+    let name = gethostname::gethostname().to_string_lossy().into_owned();
+    let platform = if cfg!(target_os = "macos") { "macos" } else { "windows" };
+    let device = st
+        .api
+        .register_device(&password, &name, platform)
+        .await
+        .map_err(|e| e.message())?;
+    if st.api.is_live() {
+        token::save(&device.device_token).map_err(|_| "Trousseau inaccessible".to_owned())?;
+    }
+    if let Ok(mut t) = st.token.lock() {
+        *t = Some(device.device_token);
+    }
+    if let Ok(mut m) = st.model.lock() {
+        m.locked = false;
+    }
+    publish(&app);
+    refresh(app.clone()).await;
+    Ok(())
+}
+
+/// The sign-in code of an account, asked to the backend and waited for (first sign-in on this computer).
+struct BackendCodes {
+    app: AppHandle,
+}
+
+impl SignInCodes for BackendCodes {
+    fn wait_code(&self, account: &Account, timeout: Duration) -> Result<String, SwitchError> {
+        let st = state(&self.app);
+        let token = st.token().ok_or(SwitchError::NoSignInCode)?;
+        tauri::async_runtime::block_on(async {
+            let request = st
+                .api
+                .create_login_request(&token, &account.id)
+                .await
+                .map_err(|e| SwitchError::Other(e.message()))?;
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if let Ok(answer) = st.api.login_request(&token, &request.request_id).await {
+                    match (answer.status, answer.code) {
+                        (LoginStatus::Ready, Some(code)) => return Ok(code),
+                        (LoginStatus::Expired, _) => return Err(SwitchError::NoSignInCode),
+                        _ => {}
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Err(SwitchError::NoSignInCode)
+        })
+    }
+}
+
+fn set_op(app: &AppHandle, op: Op) {
+    if let Ok(mut m) = state(app).model.lock() {
+        m.op = op;
+    }
+    publish(app);
+}
+
+/// Starts the switch to `id`, in the background. Ignored while another switch runs.
+pub fn switch(app: &AppHandle, id: &str) {
+    let st = state(app);
+    let target = {
+        let mut m = st.model.lock().expect("model lock");
+        if m.op.busy() || m.locked || m.active.as_deref() == Some(id) {
+            return;
+        }
+        let Some(target) = m.accounts.iter().find(|a| a.id == id).cloned() else { return };
+        m.op = if st.engine.has_session(id) {
+            Op::Switching { target: id.to_owned() }
+        } else {
+            Op::FirstLogin { target: id.to_owned(), left: 40, progress: 0 }
+        };
+        target
+    };
+    publish(app);
+    ui::close_toast(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let st = state(&app);
+        let codes = BackendCodes { app: app.clone() };
+        let id = target.id.clone();
+        let on_progress = |p: Progress| {
+            let op = match p {
+                Progress::Restarting => Op::Switching { target: id.clone() },
+                Progress::FirstLogin { left_secs, percent } => Op::FirstLogin {
+                    target: id.clone(),
+                    left: left_secs,
+                    progress: percent,
+                },
+            };
+            set_op(&app, op);
+        };
+        match st.engine.switch_to(&target, &codes, &on_progress) {
+            Ok(()) => {
+                if let Ok(mut m) = st.model.lock() {
+                    m.active = Some(id.clone());
+                    m.op = Op::Success { target: id.clone() };
+                }
+                if let Ok(mut w) = st.warned.lock() {
+                    *w = None;
+                }
+                publish(&app);
+                // The check mark stays 1.3 s, then the list (mockup timing).
+                std::thread::sleep(Duration::from_millis(1300));
+                let back = st
+                    .model
+                    .lock()
+                    .map(|m| m.op == Op::Success { target: id.clone() })
+                    .unwrap_or(false);
+                if back {
+                    set_op(&app, Op::Idle);
+                }
+                warn_if_full(&app);
+            }
+            Err(e) => set_op(
+                &app,
+                Op::Error {
+                    target: id,
+                    message: e.message(),
+                },
+            ),
+        }
+    });
+}
+
+/// "Réessayer": the same switch again.
+pub fn retry(app: &AppHandle) {
+    let target = match &state(app).model.lock().expect("model lock").op {
+        Op::Error { target, .. } => target.clone(),
+        _ => return,
+    };
+    set_op(app, Op::Idle);
+    switch(app, &target);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_operation_serialises_as_the_page_reads_it() {
+        let op = Op::FirstLogin { target: "a".into(), left: 40, progress: 34 };
+        assert_eq!(
+            serde_json::to_value(&op).unwrap(),
+            serde_json::json!({"kind": "firstlogin", "target": "a", "left": 40, "progress": 34})
+        );
+        assert_eq!(serde_json::to_value(Op::Idle).unwrap(), serde_json::json!({"kind": "idle"}));
+        assert!(op.busy());
+        assert!(!Op::Error { target: "a".into(), message: "x".into() }.busy());
+    }
+}

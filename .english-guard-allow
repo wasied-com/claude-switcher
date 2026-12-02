@@ -1,2 +1,9 @@
 # chrono is the name of an external crate (date and time)
 chrono
+# Text shown to people (French UI) written inside JS template literals and HTML pages: the guard only recognises plain
+# strings. Identifiers, comments and keys in these files stay English.
+path:app/src/*.js
+path:app/src/*.html
+# The parity bench names its captures after the mockup reference files (design/shots/<theme>-1-liste.png...), which
+# are French file names fixed outside the repository.
+path:app/tools/parity/*

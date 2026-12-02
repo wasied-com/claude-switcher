@@ -4,3 +4,6 @@ dist/
 .wrangler/
 *.log
 .DS_Store
+app/tools/parity/out/
+_golem_out/
+app/src-tauri/gen/

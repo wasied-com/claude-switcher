@@ -1,0 +1,12 @@
+{
+  "now": "2026-12-02T03:10:00",
+  "scenario": { "active": "atelier", "target": "bureau" },
+  "accounts": [
+    { "id": "studio", "email": "studio@example.com", "hue": 18, "weekly_pct": 100, "weekly_resets_at": "2026-12-02T16:00:00" },
+    { "id": "bureau", "email": "bureau@example.com", "hue": 222, "weekly_pct": 19, "weekly_resets_at": "2026-12-09T00:00:00" },
+    { "id": "atelier", "email": "atelier@example.com", "hue": 272, "weekly_pct": 100, "weekly_resets_at": "2026-12-05T03:00:00" },
+    { "id": "notes", "email": "notes@example.com", "hue": 190, "weekly_pct": 100, "weekly_resets_at": "2026-12-07T00:00:00" },
+    { "id": "archives", "email": "archives@example.com", "hue": 332, "weekly_pct": 100, "weekly_resets_at": "2026-12-03T18:00:00" },
+    { "id": "dev", "email": "dev@example.com", "hue": 42, "weekly_pct": 100, "weekly_resets_at": "2026-12-03T16:00:00" }
+  ]
+}
