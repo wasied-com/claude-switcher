@@ -1,5 +1,5 @@
 //! Command line commands handed to the running instance (single instance): `--enroll-file <file>`,
-//! `--import-backups [--root <dir>]...`, `--switch-to <account uuid>`, `--state`. Each one writes its report to
+//! `--import-backups [--root <dir>]...`, `--switch-to <account uuid>`, `--state`, `--capture-popover <file.png>`. Each one writes its report to
 //! `<data dir>/last-command.json` (steps, durations, result, error), so that a test or a deployment script can read
 //! what happened without looking at the screen. A command line without such a flag only opens the popover.
 //!
@@ -8,22 +8,33 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::core::{self, Op};
+use crate::ui;
 
 pub const REPORT_FILE: &str = "last-command.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Enroll { file: PathBuf },
-    ImportBackups { roots: Vec<PathBuf> },
-    SwitchTo { account: String },
+    Enroll {
+        file: PathBuf,
+    },
+    ImportBackups {
+        roots: Vec<PathBuf>,
+    },
+    SwitchTo {
+        account: String,
+    },
     State,
+    /// PNG of the popover as the app draws it now, with the real data (`--capture-popover <file>`).
+    CapturePopover {
+        file: PathBuf,
+    },
 }
 
 impl Command {
@@ -33,6 +44,7 @@ impl Command {
             Command::ImportBackups { .. } => "import-backups",
             Command::SwitchTo { .. } => "switch-to",
             Command::State => "state",
+            Command::CapturePopover { .. } => "capture-popover",
         }
     }
 }
@@ -59,6 +71,9 @@ pub fn parse(args: &[String]) -> Option<Command> {
             }
             "--switch-to" => return value("--switch-to").map(|account| Command::SwitchTo { account }),
             "--state" => return Some(Command::State),
+            "--capture-popover" => {
+                return value("--capture-popover").map(|f| Command::CapturePopover { file: PathBuf::from(f) })
+            }
             _ => {}
         }
     }
@@ -75,15 +90,18 @@ pub fn default_backup_roots() -> Vec<PathBuf> {
         if let Some(h) = home {
             bases.push(h.join("Claude").join("Travail"));
         }
-        bases
-            .into_iter()
-            .flat_map(|b| {
-                [
-                    b.join("claude-desktop-account").join("backups"),
-                    b.join("claude-desktop-compte").join("sauvegardes"), // lang-ok: old on-disk folder of the skill
-                ]
-            })
-            .collect()
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for b in bases {
+            for r in [
+                b.join("claude-desktop-account").join("backups"),
+                b.join("claude-desktop-compte").join("sauvegardes"), // lang-ok: old on-disk folder of the skill
+            ] {
+                if !roots.contains(&r) {
+                    roots.push(r);
+                }
+            }
+        }
+        roots
     }
     #[cfg(not(windows))]
     {
@@ -140,6 +158,17 @@ fn write_report(dir: &Path, report: &Value) {
     }
 }
 
+/// One line per finished command in `commands.jsonl` (the last 200 are kept): `last-command.json` only holds the last one.
+fn append_history(dir: &Path, report: &Value) {
+    let path = dir.join("commands.jsonl");
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .map(|t| t.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    lines.push(serde_json::to_string(report).unwrap_or_default());
+    let keep = lines.len().saturating_sub(200);
+    let _ = std::fs::write(&path, lines[keep..].join("\n") + "\n");
+}
+
 /// Runs the command of `args` in the background, if there is one. True when there was one.
 pub fn dispatch(app: &AppHandle, args: &[String]) -> bool {
     let Some(command) = parse(args) else { return false };
@@ -158,6 +187,10 @@ fn run(app: &AppHandle, command: Command) {
     let steps = Mutex::new(Vec::<Step>::new());
     let note = |name: &str| {
         if let Ok(mut s) = steps.lock() {
+            // A step repeated as is (the progress of a sign-in ticks every second) is told once.
+            if s.last().is_some_and(|last| last.name == name) {
+                return;
+            }
             s.push(Step {
                 name: name.to_owned(),
                 at_ms: started.elapsed().as_millis(),
@@ -188,12 +221,29 @@ fn run(app: &AppHandle, command: Command) {
             }
         }
         write_report(&dir, &r);
+        if result.is_some() {
+            append_history(&dir, &r);
+        }
     };
     progress("running", None);
     note("start");
     let result = execute(app, &command, &note);
     note(if result.is_ok() { "done" } else { "failed" });
     progress("finished", Some(&result));
+}
+
+/// Polls `f` every 100 ms until it gives something, at most `limit`.
+fn loop_until<T>(limit: Duration, f: impl Fn() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn execute(app: &AppHandle, command: &Command, note: &dyn Fn(&str)) -> Result<Value, String> {
@@ -234,6 +284,21 @@ fn execute(app: &AppHandle, command: &Command, note: &dyn Fn(&str)) -> Result<Va
                 "to": st.engine.active_account(),
                 "wanted": account,
             }))
+        }
+        Command::CapturePopover { file } => {
+            ui::show_popover(app);
+            let window = loop_until(Duration::from_secs(15), || {
+                app.get_webview_window(ui::POPOVER)
+                    .filter(|w| w.is_visible().unwrap_or(false))
+            })
+            .ok_or("the popover did not open")?;
+            note("popover visible");
+            // The list is refreshed on opening: let it reach the page.
+            std::thread::sleep(Duration::from_millis(1500));
+            let png = crate::snapshot::capture_stable(&window)?;
+            std::fs::write(file, &png).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            note("captured");
+            Ok(json!({"file": file.display().to_string(), "bytes": png.len()}))
         }
         Command::State => {
             let snap = st.snapshot();
@@ -279,6 +344,12 @@ mod tests {
         );
         assert_eq!(parse(&args(&["--state"])), Some(Command::State));
         assert_eq!(
+            parse(&args(&["--capture-popover", "a.png"])),
+            Some(Command::CapturePopover {
+                file: PathBuf::from("a.png")
+            })
+        );
+        assert_eq!(
             parse(&args(&["--import-backups", "--root", "a", "--root", "b"])),
             Some(Command::ImportBackups {
                 roots: vec!["a".into(), "b".into()]
@@ -296,6 +367,21 @@ mod tests {
         assert_eq!(parse(&args(&["--switch-to", "--state"])), None);
         assert_eq!(parse(&args(&[])), None);
         assert_eq!(parse(&args(&["--demo", "list"])), None);
+    }
+
+    #[test]
+    fn default_roots_have_no_duplicate() {
+        let roots = default_backup_roots();
+        let mut sorted = roots.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), roots.len());
+    }
+
+    #[test]
+    fn loop_until_gives_the_value_or_gives_up() {
+        assert_eq!(loop_until(Duration::from_millis(300), || Some(3)), Some(3));
+        assert_eq!(loop_until::<u8>(Duration::from_millis(150), || None), None);
     }
 
     #[test]
