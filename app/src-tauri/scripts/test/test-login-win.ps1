@@ -83,3 +83,4 @@ try {
 }
 if ($failures.Count) { Write-Output ("FAILED: " + ($failures -join '; ')); exit 1 }
 Write-Output 'all login-win checks passed'
+exit 0
