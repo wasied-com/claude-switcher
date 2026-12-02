@@ -1,0 +1,26 @@
+[package]
+name = "claude-session"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Session engine of the Claude account switcher: swaps the signed-in account of Claude Desktop through encrypted snapshots, never signing out"
+publish = false
+
+[dependencies]
+aes-gcm = "0.11.1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+getrandom = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+thiserror = "2.0.21"
+uuid = "1.29.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7.0"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
