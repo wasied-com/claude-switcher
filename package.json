@@ -1,0 +1,13 @@
+{
+  "name": "claude-switcher",
+  "private": true,
+  "type": "module",
+  "description": "Release scripts of claude-switcher (the app itself is in app/).",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test scripts/*.test.mjs",
+    "check": "node scripts/check-repo.mjs"
+  }
+}
