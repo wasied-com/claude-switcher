@@ -163,12 +163,16 @@ impl Vault {
     /// (the cookie database is locked on Windows and may be mid-write).
     pub(crate) fn capture_current(&self) -> Result<Snapshot> {
         let keys = self.profile.account_keys()?;
-        let (cookies, cookies_journal) = self.profile.read_cookies()?;
+        let account = keys.uuid().ok_or(SessionError::NoSession)?;
         // Signed in = tokens, or the session cookie alone (recent app versions issue the tokens later).
-        let account = keys
-            .uuid()
-            .filter(|_| keys.has_tokens() || crate::profile::cookies_hold_session(&cookies))
-            .ok_or(SessionError::NoSession)?;
+        let (cookies, cookies_journal) = match self.profile.read_cookies() {
+            Ok(c) => c,
+            Err(_) if !keys.has_tokens() => return Err(SessionError::NoSession),
+            Err(e) => return Err(e),
+        };
+        if !keys.has_tokens() && !crate::profile::cookies_hold_session(&cookies) {
+            return Err(SessionError::NoSession);
+        }
         Ok(Snapshot {
             account,
             saved_at: now_secs(),
