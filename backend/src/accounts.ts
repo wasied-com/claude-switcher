@@ -121,9 +121,10 @@ export async function putQuota(env: Env, body: Record<string, unknown>, now: num
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'unknown'))
      ON CONFLICT(id) DO UPDATE SET email = excluded.email, label = excluded.label, sort_order = excluded.sort_order,
        weekly_pct = excluded.weekly_pct, weekly_resets_at = excluded.weekly_resets_at, fetched_at = excluded.fetched_at,
-       updated_at = excluded.updated_at, subscription_status = COALESCE(?, accounts.subscription_status)
+       updated_at = excluded.updated_at
      WHERE excluded.fetched_at >= accounts.fetched_at`,
   );
+  const setStatus = env.DB.prepare("UPDATE accounts SET subscription_status = ? WHERE id = ?");
   const statements: D1PreparedStatement[] = [];
   entries.forEach((e, index) => {
     let hue = 0;
@@ -131,7 +132,9 @@ export async function putQuota(env: Env, body: Record<string, unknown>, now: num
       hue = HUES.find((h) => !used.has(h)) ?? (used.size * 47) % 360;
       used.add(hue);
     }
-    statements.push(upsert.bind(e.id, e.email, e.label, hue, index, e.weeklyPct, e.resetsAt, e.fetchedAt, now, e.subscriptionStatus, e.subscriptionStatus));
+    statements.push(upsert.bind(e.id, e.email, e.label, hue, index, e.weeklyPct, e.resetsAt, e.fetchedAt, now, e.subscriptionStatus));
+    // Not part of the usage measurement: applied even when the (cached) usage reading is older than the stored one.
+    if (e.subscriptionStatus !== null) statements.push(setStatus.bind(e.subscriptionStatus, e.id));
   });
   if (body.replace === true) {
     const marks = entries.map(() => "?").join(", ");
