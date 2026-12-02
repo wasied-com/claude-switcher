@@ -93,13 +93,13 @@ jobs:
       - name: App checks and tests
         working-directory: app/src-tauri
         run: |
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
           cargo fmt --check
 
       - name: Build (release, no bundle)
         working-directory: app
-        run: npx tauri build --ci --no-bundle
+        run: npx tauri build --ci --no-bundle -- --locked
 
       - name: Browser of the reference
         working-directory: app
