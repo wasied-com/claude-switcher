@@ -452,7 +452,7 @@ impl Switcher {
 
         // 6. Chromium writes its cookies to disk about every 30 s: closing before the session cookie is in the file
         // loses the session (measured: pcportable, killed 27 s after the cookie was set).
-        self.wait_cookie_flush(opts);
+        self.wait_cookie_flush(opts, std::time::SystemTime::now());
 
         // copy the new session (tokens rotate: the copy is taken with the app closed), relaunch
         opts.emit(LoginEvent::SavingSession);
@@ -495,12 +495,15 @@ impl Switcher {
         })
     }
 
-    /// Waits (up to `cookie_flush_timeout`) until the cookie file holds the session cookie.
-    fn wait_cookie_flush(&self, opts: &LoginOptions) {
+    /// Waits (up to `cookie_flush_timeout`) until the cookie file holds the session cookie: its content says so, or,
+    /// when the file cannot be read while the app runs (Windows: Chromium locks it, measured on pcportable), it was
+    /// rewritten after `confirmed_at` (the sign-in was confirmed, so the session cookie was already pending).
+    fn wait_cookie_flush(&self, opts: &LoginOptions, confirmed_at: std::time::SystemTime) {
         let start = Instant::now();
         let mut last_emit = u64::MAX;
         loop {
-            if cookie_file_has_session(&self.vault().profile().cookies) {
+            let path = &self.vault().profile().cookies;
+            if cookie_file_has_session(path) || cookie_file_written_since(path, confirmed_at) {
                 return;
             }
             if start.elapsed() >= opts.cookie_flush_timeout {
@@ -656,7 +659,35 @@ fn cookie_file_has_session(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// True when the cookie database was modified after `since` (a Chromium flush).
+fn cookie_file_written_since(path: &std::path::Path, since: std::time::SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t > since)
+}
+
 enum WaitFailure {
     Timeout,
     Backend(CodeError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cookie_file_rewritten_after_the_confirmation_counts_as_flushed() {
+        let dir = std::env::temp_dir().join(format!("cs-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Cookies");
+        std::fs::write(&f, b"before").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let confirmed = std::time::SystemTime::now();
+        assert!(!cookie_file_written_since(&f, confirmed), "untouched since");
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&f, b"after").unwrap();
+        assert!(cookie_file_written_since(&f, confirmed));
+        assert!(!cookie_file_written_since(&dir.join("absent"), confirmed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
