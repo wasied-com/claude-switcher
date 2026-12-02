@@ -59,6 +59,7 @@ public class LoginNative {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
 }
 '@
 }
@@ -116,12 +117,57 @@ function Restore-Minimized {
     }
 }
 
+# A Chromium window that another window COVERS is "occluded": its page is hidden (its Chrome_RenderWidgetHostHWND child
+# is gone), the sign-in page stays on its splash and the tree holds only the frame. Measured 2026-12-02: on a user's PC
+# a maximized Discord on the same screen covered Claude (15 nodes, no such child, page on "si-desk-splash"); on
+# pcportable, TOPMOST alone did not bring the page back in 10 s, while a minimize then restore, neither activating
+# (SW_SHOWMINNOACTIVE then SW_SHOWNOACTIVATE), did within 3 s and left the foreground where it was. Only done when the
+# page child is missing on two reads in a row (a window someone is typing in keeps its focus), at most once per 15 s
+# and 4 times per run.
+$script:Uncovered = 0
+$script:HiddenReads = 0
+$script:UncoveredAt = [datetime]::MinValue
+function Get-ClassName { param($h)
+    $sb = New-Object System.Text.StringBuilder 128
+    [void][LoginNative]::GetClassName($h, $sb, 128)
+    return $sb.ToString()
+}
+function Test-PageShown { param($h)
+    $script:pageShown = $false
+    $cb = [LoginNative+EnumProc]{
+        param($c, $p)
+        if ((Get-ClassName $c) -eq 'Chrome_RenderWidgetHostHWND' -and [LoginNative]::IsWindowVisible($c)) { $script:pageShown = $true }
+        return $true
+    }
+    [void][LoginNative]::EnumChildWindows($h, $cb, [IntPtr]::Zero)
+    return $script:pageShown
+}
+function Show-Occluded { param($win)
+    if ((Get-ClassName $win.H) -notlike 'Chrome_WidgetWin_*') { return }
+    if ([LoginNative]::IsIconic($win.H) -or (Test-PageShown $win.H)) { $script:HiddenReads = 0; return }
+    # Two reads in a row without the page (about 3 s apart): a page still loading right after a launch is not covered.
+    $script:HiddenReads++
+    if ($script:HiddenReads -lt 2) { return }
+    if ($script:Uncovered -ge 4 -or ((Get-Date) - $script:UncoveredAt).TotalSeconds -lt 15) { return }
+    $script:Uncovered++
+    $script:UncoveredAt = Get-Date
+    $fg = [LoginNative]::GetForegroundWindow()
+    [void][LoginNative]::SetWindowPos($win.H, [IntPtr](-1), 0, 0, 0, 0, 0x0053)
+    [void][LoginNative]::ShowWindow($win.H, 7)
+    Start-Sleep -Milliseconds 400
+    [void][LoginNative]::ShowWindow($win.H, 4)
+    $moved = if ([LoginNative]::GetForegroundWindow() -eq $fg) { 'foreground kept' } else { 'foreground moved' }
+    Start-Sleep -Milliseconds 1500
+    Say ('page hidden behind another window: minimized and restored without activation (' + $moved + '), page shown: ' + (Test-PageShown $win.H))
+}
+
 # The accessibility tree of the main window as flat records (read once, searched many times: COM calls are slow).
 function Get-Screen {
     $win = Get-AppWindows | Where-Object { $_.T -match $WindowPattern } | Select-Object -First 1
     if (-not $win) { $win = Get-AppWindows | Select-Object -First 1 }
     if (-not $win) { return $null }
     if ([LoginNative]::IsIconic($win.H)) { Restore-Minimized; Start-Sleep -Milliseconds 1500 }
+    Show-Occluded $win
     # Wake the Chromium tree: WM_GETOBJECT to the window AND to each child (concierge, 2026-09-06).
     $children = New-Object System.Collections.ArrayList
     $cb = [LoginNative+EnumProc]{ param($h, $p) [void]$children.Add($h); return $true }
