@@ -155,11 +155,12 @@ jobs:
         run: npm ci
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
         with:
-          toolchain: stable
+          toolchain: 1.99.0 # the one of app/src-tauri/rust-toolchain.toml, which is what cargo really uses
           targets: ${{ matrix.rust-targets }}
-      # The runner's rustup can report the toolchain as updated without adding the extra targets: add them explicitly.
+      # Targets are added from the app folder, where rust-toolchain.toml selects the toolchain cargo builds with.
       - name: Rust targets
         shell: bash
+        working-directory: app/src-tauri
         run: |
           for t in ${RUST_TARGETS//,/ }; do rustup target add "$t"; done
           rustup target list --installed
