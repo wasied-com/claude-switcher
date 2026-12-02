@@ -159,34 +159,30 @@ pub fn draw(initials: &str, percent: u32, title: Option<&str>, scale: f32, color
         pixmap.stroke_path(&arc, &paint, &stroke, Transform::identity(), None);
     }
 
-    // Initials, centred on the "central" baseline of SVG: the middle of the ascent-descent box.
+    // Initials, centred on the "central" baseline of SVG: the middle of the ascent-descent box. As WebKit draws the
+    // mockup: ascent and descent rounded to whole pixels at the drawn size, then the baseline snapped to a pixel
+    // (measured on the parity bench: the exact position sits 0.75 px higher at scale 2).
     if !initials.is_empty() {
         let size = LETTER_SIZE;
         let (asc, desc) = ascent_descent_em(&bold);
-        let baseline = 8.0 + (asc - desc) / 2.0 * size;
+        let px = size * scale;
+        let baseline = (cy + ((asc * px).round() - (desc * px).round()) / 2.0).round();
         let w = text_width(&bold, size, initials);
-        draw_text(
-            &mut pixmap,
-            &bold,
-            size * scale,
-            initials,
-            cx - w / 2.0 * scale,
-            (top + baseline) * scale,
-            color,
-        );
+        draw_text(&mut pixmap, &bold, px, initials, cx - w / 2.0 * scale, baseline, color);
     }
 
     // Title, its line box (ascent + descent) centred on the ring like a flex row with align-items: center.
     if let Some(title) = title {
         let (asc, desc) = ascent_descent_em(&medium);
         let baseline = height_pt / 2.0 - (asc + desc) * TITLE_SIZE / 2.0 + asc * TITLE_SIZE;
+        // Snapped to a whole pixel, as a browser draws a text baseline.
         draw_text(
             &mut pixmap,
             &medium,
             TITLE_SIZE * scale,
             title,
             (RING + GAP) * scale,
-            baseline * scale,
+            (baseline * scale).round(),
             color,
         );
     }
