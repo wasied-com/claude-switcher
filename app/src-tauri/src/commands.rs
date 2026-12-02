@@ -1,6 +1,7 @@
 //! Commands the pages call (`invoke`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
@@ -110,8 +111,21 @@ fn parity_dir(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+/// Set once the parity run has begun / reached its end: a second run (a page loaded again) must not interleave its
+/// captures with the first one.
+static PARITY_BEGUN: AtomicBool = AtomicBool::new(false);
+static PARITY_ENDED: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
 pub async fn parity_begin(window: WebviewWindow) -> Result<(), String> {
+    if PARITY_BEGUN.swap(true, Ordering::SeqCst) {
+        eprintln!(
+            "parity: a second run was refused (page {})",
+            window.url().map(|u| u.to_string()).unwrap_or_default()
+        );
+        return Err("the parity run has already begun".into());
+    }
+    eprintln!("parity: begin");
     snapshot::prepare(&window)
 }
 
@@ -119,6 +133,7 @@ pub async fn parity_begin(window: WebviewWindow) -> Result<(), String> {
 pub async fn parity_capture(app: AppHandle, window: WebviewWindow, name: String) -> Result<(), String> {
     let dir = parity_dir(&app)?;
     let png = snapshot::capture_stable(&window)?;
+    eprintln!("parity: app {name} ({})", window.label());
     std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())
 }
 
@@ -153,6 +168,11 @@ pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
 /// ready, and the webview is captured into `<dir>/mockup/<name>.png`. Same engine, same version, same scale on both sides: what differs is the markup and CSS.
 #[tauri::command]
 pub async fn parity_done(app: AppHandle, window: WebviewWindow) {
+    if PARITY_ENDED.swap(true, Ordering::SeqCst) {
+        eprintln!("parity: a second end was ignored");
+        return;
+    }
+    eprintln!("parity: the app's captures are done");
     let mode = core::state(&app).mode.clone();
     let result = match &mode {
         Mode::Parity { out, mockup: Some(url) } => parity_mockup(&window, out, url).await,
@@ -205,6 +225,7 @@ async fn parity_mockup(window: &WebviewWindow, out: &Path, page: &str) -> Result
         wait_ready(&http, ready(&name)?).await?;
         let png = snapshot::capture_stable(window)?;
         std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())?;
+        eprintln!("parity: mockup {name}");
     }
     Ok(())
 }
