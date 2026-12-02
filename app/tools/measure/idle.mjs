@@ -8,7 +8,8 @@
 // idles with its tray icon, its 5 min refresh timer and no window. After `--settle` seconds, the CPU time and the
 // memory of the process are read, again after `--seconds`, and:
 //   cpu % = CPU time used during the period / wall time of the period (100 % = one core busy);
-//   memory = resident set (macOS `ps` RSS) / working set (Windows), at the end, in MB (10^6 bytes).
+//   memory = resident set (macOS `ps` RSS) / the larger of working set and private bytes (Windows: the working set
+//   alone can be trimmed by the system and look smaller than what the process holds), at the end, in MB (10^6 bytes).
 // Webview processes are listed too (WebView2 children on Windows; on macOS WebKit runs its web content in XPC
 // services owned by launchd, counted by name): with the popover closed there should be none.
 // Exit 1 when the target is missed (default: < 0.1 % CPU, < 60 MB).
@@ -42,9 +43,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 /** {cpuSeconds, memBytes} of one process. */
 function sample(pid) {
   if (process.platform === "win32") {
-    const ps = `$p = Get-Process -Id ${pid}; "{0} {1}" -f $p.TotalProcessorTime.TotalSeconds, $p.WorkingSet64`;
-    const [cpu, mem] = execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" }).trim().split(/\s+/);
-    return { cpuSeconds: Number(cpu.replace(",", ".")), memBytes: Number(mem) };
+    const ps = `$p = Get-Process -Id ${pid}; "{0} {1} {2}" -f $p.TotalProcessorTime.TotalSeconds, $p.WorkingSet64, $p.PrivateMemorySize64`;
+    const [cpu, ws, priv] = execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" }).trim().split(/\s+/);
+    return { cpuSeconds: Number(cpu.replace(",", ".")), memBytes: Math.max(Number(ws), Number(priv)), workingSet: Number(ws), privateBytes: Number(priv) };
   }
   const [rss, time] = execFileSync("ps", ["-o", "rss=,time=", "-p", String(pid)], { encoding: "utf8" }).trim().split(/\s+/);
   const parts = time.split(":").map(Number);
@@ -66,7 +67,7 @@ function webviews(pid) {
   }
 }
 
-const before = webviews(-1);
+const before = process.platform === "win32" ? [] : webviews(-1);
 const child = spawn(app, [], { stdio: "ignore" });
 let exited = null;
 child.on("exit", code => { exited = code; });
@@ -90,6 +91,9 @@ const result = {
   cpuSecondsUsed: Number((end.cpuSeconds - start.cpuSeconds).toFixed(3)),
   memoryMB: Number(memMb.toFixed(1)),
   memoryMBAtStart: Number((start.memBytes / 1e6).toFixed(1)),
+  ...(end.workingSet !== undefined && {
+    workingSetMB: Number((end.workingSet / 1e6).toFixed(1)), privateMB: Number((end.privateBytes / 1e6).toFixed(1)),
+  }),
   webviewProcesses: children,
   webviewProcessesBeforeLaunch: before,
   target: { cpuPercent: maxCpu, memoryMB: maxMb },
