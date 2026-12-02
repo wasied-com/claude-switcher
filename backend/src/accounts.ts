@@ -14,6 +14,7 @@ interface AccountRow {
   weekly_pct: number;
   weekly_resets_at: number | null;
   fetched_at: number;
+  subscription_status: string;
 }
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -44,7 +45,7 @@ export function initialsFor(rows: Pick<AccountRow, "id" | "label">[]): Map<strin
 
 export async function listAccounts(env: Env, now: number) {
   const { results } = await env.DB.prepare(
-    "SELECT id, email, label, color_hue, weekly_pct, weekly_resets_at, fetched_at FROM accounts ORDER BY sort_order, email",
+    "SELECT id, email, label, color_hue, weekly_pct, weekly_resets_at, fetched_at, subscription_status FROM accounts ORDER BY sort_order, email",
   ).all<AccountRow>();
   const initials = initialsFor(results);
   return {
@@ -59,6 +60,7 @@ export async function listAccounts(env: Env, now: number) {
       weekly_resets_at: iso(r.weekly_resets_at),
       fetched_at: iso(r.fetched_at),
       stale: now - r.fetched_at > STALE_AFTER_MS,
+      subscription_status: r.subscription_status,
     })),
   };
 }
@@ -70,6 +72,7 @@ interface QuotaEntry {
   weeklyPct: number;
   resetsAt: number | null;
   fetchedAt: number;
+  subscriptionStatus: string | null; // null = not sent: keep the stored value ('unknown' for a new row)
 }
 
 function parseEntry(raw: unknown, now: number): QuotaEntry {
@@ -93,7 +96,11 @@ function parseEntry(raw: unknown, now: number): QuotaEntry {
     if (parsed === null) throw new HttpError(400, "invalid_request", { field: "fetched_at" });
     fetchedAt = Math.min(parsed, now); // a measurement cannot come from the future
   }
-  return { id, email, label, weeklyPct: Math.round(pct * 10) / 10, resetsAt, fetchedAt };
+  let subscriptionStatus: string | null = null;
+  if (o.subscription_status !== undefined && o.subscription_status !== null) {
+    subscriptionStatus = str(o, "subscription_status", 1, 32, /^[A-Za-z0-9_-]+$/).toLowerCase();
+  }
+  return { id, email, label, weeklyPct: Math.round(pct * 10) / 10, resetsAt, fetchedAt, subscriptionStatus };
 }
 
 /** PUT /v1/internal/quota: validates everything first, then upserts atomically. `replace: true` drops absent accounts. */
@@ -110,11 +117,11 @@ export async function putQuota(env: Env, body: Record<string, unknown>, now: num
   const used = new Set(existing.map((r) => r.color_hue));
   const known = new Set(existing.map((r) => r.id));
   const upsert = env.DB.prepare(
-    `INSERT INTO accounts (id, email, label, color_hue, sort_order, weekly_pct, weekly_resets_at, fetched_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO accounts (id, email, label, color_hue, sort_order, weekly_pct, weekly_resets_at, fetched_at, updated_at, subscription_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'unknown'))
      ON CONFLICT(id) DO UPDATE SET email = excluded.email, label = excluded.label, sort_order = excluded.sort_order,
        weekly_pct = excluded.weekly_pct, weekly_resets_at = excluded.weekly_resets_at, fetched_at = excluded.fetched_at,
-       updated_at = excluded.updated_at
+       updated_at = excluded.updated_at, subscription_status = COALESCE(?, accounts.subscription_status)
      WHERE excluded.fetched_at >= accounts.fetched_at`,
   );
   const statements: D1PreparedStatement[] = [];
@@ -124,7 +131,7 @@ export async function putQuota(env: Env, body: Record<string, unknown>, now: num
       hue = HUES.find((h) => !used.has(h)) ?? (used.size * 47) % 360;
       used.add(hue);
     }
-    statements.push(upsert.bind(e.id, e.email, e.label, hue, index, e.weeklyPct, e.resetsAt, e.fetchedAt, now));
+    statements.push(upsert.bind(e.id, e.email, e.label, hue, index, e.weeklyPct, e.resetsAt, e.fetchedAt, now, e.subscriptionStatus, e.subscriptionStatus));
   });
   if (body.replace === true) {
     const marks = entries.map(() => "?").join(", ");
