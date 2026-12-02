@@ -75,8 +75,10 @@ if ($Mode -eq 'minimized') {
     $cookies.Visible = $false; $start.Visible = $false
 }
 
-$cookies.Add_Click({ $cookies.Visible = $false; Log 'cookies' })
-$start.Add_Click({ $start.Visible = $false; $email.Visible = $true; $next.Visible = $true; Log 'start' })
+# Each handler logs FIRST: hiding the clicked button moves the focus, which activates the form (an artifact of this
+# stand-in), and the log must show that activation after the click, not before it.
+$cookies.Add_Click({ Log 'cookies'; $cookies.Visible = $false })
+$start.Add_Click({ Log 'start'; $start.Visible = $false; $email.Visible = $true; $next.Visible = $true })
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 3000
 $timer.Add_Tick({ $timer.Stop(); $code.Visible = $true; $verify.Visible = $true; Log 'code field shown' })
