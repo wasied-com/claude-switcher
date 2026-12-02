@@ -20,8 +20,9 @@ pub enum Mode {
     Live,
     /// `--demo <state>`: fixed data, one state shown and kept open (captures, review).
     Demo { screen: String, theme: Option<String> },
-    /// `--parity <dir>`: renders every mockup state and writes the captures into `dir`, then quits.
-    Parity { out: PathBuf },
+    /// `--parity <dir> [--mockup <url>]`: renders every mockup state and writes the captures into `dir`; with
+    /// `--mockup`, then renders the mockup page served at `url` in the same webview (the reference), and quits.
+    Parity { out: PathBuf, mockup: Option<String> },
 }
 
 /// Operation in progress, as the popover draws it.

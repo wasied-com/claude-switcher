@@ -95,6 +95,12 @@ pub fn demo_fixture() -> Fixture {
     serde_json::from_str(DEMO_FIXTURE).expect("the demo fixture is valid JSON")
 }
 
+/// reqwest is built without a TLS provider (`rustls-no-provider`, as the updater): installs ring, once per process
+/// (a second install is refused and harmless). Called before any HTTP client is built.
+pub fn install_tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub struct Api {
     base: Option<String>,
     http: reqwest::Client,
@@ -102,9 +108,7 @@ pub struct Api {
 
 impl Api {
     pub fn new(base: Option<String>) -> Self {
-        // reqwest is built without a TLS provider (`rustls-no-provider`, as the updater): install ring once per
-        // process. A second install (another `Api`, the updater) is refused and harmless.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .user_agent(concat!("claude-switcher/", env!("CARGO_PKG_VERSION")))

@@ -56,6 +56,7 @@ fn parse_args() -> Launch {
     let mode = if let Some(out) = value("--parity") {
         Mode::Parity {
             out: PathBuf::from(out),
+            mockup: value("--mockup"),
         }
     } else if let Some(screen) = value("--demo") {
         Mode::Demo {
@@ -152,7 +153,7 @@ fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
     app.manage(build_state(app, launch));
     app.manage(ui::Popover::default());
 
-    if let Mode::Parity { out } = &launch.mode {
+    if let Mode::Parity { out, .. } = &launch.mode {
         let _ = std::fs::create_dir_all(out);
         ui::show_parity(app)?;
         return Ok(());

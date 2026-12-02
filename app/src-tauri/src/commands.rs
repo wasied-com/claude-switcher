@@ -1,6 +1,7 @@
 //! Commands the pages call (`invoke`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -104,7 +105,7 @@ pub fn demo_fixture(app: AppHandle) -> Fixture {
 
 fn parity_dir(app: &AppHandle) -> Result<PathBuf, String> {
     match &core::state(app).mode {
-        Mode::Parity { out } => Ok(out.clone()),
+        Mode::Parity { out, .. } => Ok(out.clone()),
         _ => Err("not in parity mode".into()),
     }
 }
@@ -146,7 +147,56 @@ pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
     Ok(())
 }
 
+/// End of the app's own captures. With `--mockup <url>`, the reference comes next, in the same webview: for each
+/// capture, the mockup page served at `url` (by the bench, `tools/parity/run.mjs`) is opened with `?shot=<name>`, it
+/// isolates that shot at the top left corner and tells the bench it is ready, and the webview is captured into
+/// `<dir>/mockup/<name>.png`. Same engine, same version, same scale on both sides: what differs is the markup and CSS.
 #[tauri::command]
-pub fn parity_done(app: AppHandle) {
-    app.exit(0);
+pub async fn parity_done(app: AppHandle, window: WebviewWindow) {
+    let mode = core::state(&app).mode.clone();
+    let result = match &mode {
+        Mode::Parity { out, mockup: Some(url) } => parity_mockup(&window, out, url).await,
+        _ => Ok(()),
+    };
+    if let Err(e) = &result {
+        eprintln!("parity: {e}");
+    }
+    app.exit(if result.is_ok() { 0 } else { 1 });
+}
+
+async fn parity_mockup(window: &WebviewWindow, out: &Path, page: &str) -> Result<(), String> {
+    let dir = out.join("mockup");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut names: Vec<String> = std::fs::read_dir(out)
+        .map_err(|e| e.to_string())?
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".png")?;
+            (!stem.contains("-7-tray-")).then(|| stem.to_owned())
+        })
+        .collect();
+    names.sort();
+    let base = tauri::Url::parse(page).map_err(|e| e.to_string())?;
+    crate::api::install_tls();
+    let http = reqwest::Client::new();
+    for name in names {
+        let mut url = base.clone();
+        url.query_pairs_mut().append_pair("shot", &name);
+        window.navigate(url).map_err(|e| e.to_string())?;
+        let ready = base.join(&format!("/ready/{name}")).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let answer = http.get(ready.clone()).send().await;
+            if answer.is_ok_and(|r| r.status().is_success()) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(format!("the mockup shot {name} never got ready"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let png = snapshot::capture(window)?;
+        std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
