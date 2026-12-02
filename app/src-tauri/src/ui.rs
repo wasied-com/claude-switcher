@@ -346,6 +346,8 @@ fn place_and_show(app: &AppHandle, window: &WebviewWindow) -> Option<Placement> 
 /// Opens the popover (from the icon, the shortcut, a second launch, the notification).
 pub fn show_popover(app: &AppHandle) {
     let ctl = popover_ctl(app);
+    // The icon answers the click at once, even while a freed page is rebuilt.
+    crate::tray::set_highlighted(app, true);
     match app.get_webview_window(POPOVER) {
         Some(window) if ctl.ready.load(Ordering::SeqCst) => {
             trace_begin(app, false);

@@ -173,7 +173,11 @@ fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
         ui::show_popover(app);
         // Bench of the cold opening (CI): `CLAUDE_SWITCHER_POPOVER_BENCH=<file.json>`.
         if let Some(file) = std::env::var_os("CLAUDE_SWITCHER_POPOVER_BENCH") {
-            ui::bench_cold_openings(app.clone(), PathBuf::from(file), 5);
+            let runs = std::env::var("CLAUDE_SWITCHER_POPOVER_BENCH_RUNS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5);
+            ui::bench_cold_openings(app.clone(), PathBuf::from(file), runs);
         }
         if screen == "notification" {
             let st = core::state(app);
