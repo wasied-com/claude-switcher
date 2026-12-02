@@ -18,9 +18,9 @@ writeFileSync(cargoFile, next);
 // The lock records the version of the package itself: it moves with it, so that `cargo build --locked` accepts it.
 const lockFile = new URL("../app/src-tauri/Cargo.lock", import.meta.url);
 const lock = readFileSync(lockFile, "utf8");
-const locked = lock.replace(/(\[\[package\]\]\nname = "claude-switcher"\nversion = )"[^"]*"/, `$1"${version}"`);
-if (locked === lock && !lock.includes(`name = "claude-switcher"\nversion = "${version}"`)) {
-  throw new Error("claude-switcher is not in Cargo.lock");
-}
+// (CRLF on a Windows checkout.)
+const entry = /(\[\[package\]\]\r?\nname = "claude-switcher"\r?\nversion = )"([^"]*)"/;
+if (!entry.test(lock)) throw new Error("claude-switcher is not in Cargo.lock");
+const locked = lock.replace(entry, `$1"${version}"`);
 writeFileSync(lockFile, locked);
 console.log(`version ${version}`);
