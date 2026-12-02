@@ -38,6 +38,9 @@ struct FakeUi {
     not_ready: Mutex<Option<UiError>>,
     /// Chromium only writes its cookies later: the session cookie reaches the file after this delay.
     cookie_delay: Mutex<Option<std::time::Duration>>,
+    /// Windows: Chromium locks the cookie file, so its content cannot be read while the app runs: the late flush is
+    /// then only visible as a new modification time (the content written here never names the session cookie).
+    cookie_locked: Mutex<bool>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -80,6 +83,7 @@ impl LoginUi for FakeUi {
         .unwrap();
         std::fs::create_dir_all(self.env_profile.cookies.parent().unwrap()).unwrap();
         let delay = *self.cookie_delay.lock().unwrap();
+        let locked = *self.cookie_locked.lock().unwrap();
         match delay {
             None => std::fs::write(&self.env_profile.cookies, cookie_bytes("NEW")).unwrap(),
             Some(d) => {
@@ -88,7 +92,12 @@ impl LoginUi for FakeUi {
                 let path = self.env_profile.cookies.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(d);
-                    let _ = std::fs::write(path, cookie_bytes("NEW"));
+                    let flushed = if locked {
+                        b"SQLite format 3\0FLUSHED".to_vec()
+                    } else {
+                        cookie_bytes("NEW")
+                    };
+                    let _ = std::fs::write(path, flushed);
                 });
             }
         }
@@ -182,6 +191,7 @@ fn rig(layout: Layout, pending: usize, on_code: OnCode) -> Rig {
         fail_email: Mutex::new(None),
         not_ready: Mutex::new(None),
         cookie_delay: Mutex::new(None),
+        cookie_locked: Mutex::new(false),
         log: log.clone(),
     };
     let codes = FakeCodes::new(log.clone(), pending);
@@ -452,6 +462,7 @@ fn a_profile_without_a_session_signs_in_without_a_departure_copy() {
         fail_email: Mutex::new(None),
         not_ready: Mutex::new(None),
         cookie_delay: Mutex::new(None),
+        cookie_locked: Mutex::new(false),
         log: log.clone(),
     };
     let codes = FakeCodes::new(log, 0);
@@ -510,6 +521,26 @@ fn the_app_is_not_closed_before_chromium_flushed_the_session_cookie() {
             .unwrap()
             .iter()
             .any(|e| matches!(e, LoginEvent::FlushingCookies { .. }))
+    );
+}
+
+#[test]
+fn an_unreadable_cookie_file_rewritten_after_the_confirmation_ends_the_wait() {
+    // Measured on pcportable (0.1.3): Chromium locks the file on Windows, its content cannot be read, so the wait
+    // always ran to its ceiling (45 s). A rewrite after the confirmation is the proof of the flush.
+    let r = rig(Layout::Windows, 0, OnCode::SignIn);
+    *r.ui.cookie_delay.lock().unwrap() = Some(std::time::Duration::from_millis(400));
+    *r.ui.cookie_locked.lock().unwrap() = true;
+    let opts = fast().with_cookie_flush_timeout(std::time::Duration::from_secs(8));
+    let t = std::time::Instant::now();
+    r.env
+        .switcher
+        .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &opts)
+        .unwrap();
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(4),
+        "the wait stopped at the flush, not at its ceiling: {:?}",
+        t.elapsed()
     );
 }
 
