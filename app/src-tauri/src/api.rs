@@ -39,15 +39,13 @@ impl ApiError {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Device {
-    pub device_id: String,
+    /// The backend also returns `device_id`; only the token is kept (revocation goes by id, from the backend side).
     pub device_token: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LoginRequest {
     pub request_id: String,
-    #[serde(default)]
-    pub since: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -154,7 +152,6 @@ impl Api {
         let Some(url) = self.url("/v1/devices") else {
             // Demo: any password opens.
             return Ok(Device {
-                device_id: "demo".into(),
                 device_token: "demo".into(),
             });
         };

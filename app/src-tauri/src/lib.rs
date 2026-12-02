@@ -147,7 +147,7 @@ fn build_state(app: &AppHandle, launch: &Launch) -> AppState {
 
 fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
     app.manage(build_state(app, launch));
     app.manage(ui::Popover::default());

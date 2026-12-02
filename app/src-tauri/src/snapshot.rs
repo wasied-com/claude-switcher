@@ -154,7 +154,7 @@ mod platform {
                 let started = unsafe {
                     (|| -> windows::core::Result<()> {
                         let core = pw.controller().CoreWebView2()?;
-                        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_win32)?;
+                        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_thread)?;
                         let kept = stream.clone();
                         let done = tx.clone();
                         let handler = CapturePreviewCompletedHandler::create(Box::new(move |status| {
