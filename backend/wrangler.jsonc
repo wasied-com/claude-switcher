@@ -1,0 +1,26 @@
+// Worker of the account switcher API. Secrets (wrangler secret put, copies in the vault):
+//   PASSWORD_HASH  PBKDF2 hash of the access password (scripts/hash-password.mjs); the password itself is vault `claude-switcher-password`
+//   INTERNAL_KEY   shared key of the internal routes (vault `claude-switcher-internal-key`)
+//   IRIS_TOKEN     token of the Iris source `claude-switcher` (vault `iris-src-claude-switcher`)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "claude-switcher-api",
+  "main": "src/index.ts",
+  // Newest date accepted by the workerd of @cloudflare/vitest-pool-workers 0.22: tests and production run with the same flags.
+  "compatibility_date": "2026-08-15",
+  "account_id": "2835392d4f4527597ca1cc99ea072176",
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "claude-switcher",
+      "database_id": "eba9c1b1-98da-487e-92b8-878077da8725",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": { "crons": ["*/30 * * * *"] },
+  // These values ARE the production configuration: every deploy rewrites them.
+  "vars": { "COMMIT": "unknown", "IRIS_URL": "https://iris.wasied.net" },
+  // Invocation logs off: they would carry request headers (Bearer tokens).
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}
