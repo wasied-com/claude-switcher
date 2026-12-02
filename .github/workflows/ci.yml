@@ -119,6 +119,12 @@ jobs:
         working-directory: app
         run: node tools/measure/popover.mjs --app src-tauri/target/release/${{ matrix.exe }} --out ../out/popover-bench.json --max-ms 2500 --median-ms 1200
 
+      - name: Cold opening, window on screen while the page loads (macOS, for comparison)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        working-directory: app
+        run: node tools/measure/popover.mjs --app src-tauri/target/release/${{ matrix.exe }} --early --out ../out/popover-bench-early.json --max-ms 2500 --median-ms 1200
+
       - name: Idle CPU and memory (2 min)
         if: ${{ !cancelled() }}
         working-directory: app
@@ -132,4 +138,5 @@ jobs:
           path: |
             out/
             app/src-tauri/Cargo.lock
+            app/src-tauri/target/release/claude-switcher
           if-no-files-found: warn

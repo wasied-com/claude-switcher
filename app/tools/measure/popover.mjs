@@ -2,6 +2,7 @@
 // (the case of every click after a minute of rest).
 //
 //   node tools/measure/popover.mjs --app <app binary> [--out <file.json>] [--max-ms 1500] [--median-ms 700]
+//                                  [--early] [--gap <seconds between the freeing and the opening, default 1.5>]
 //
 // The app starts in demo mode (`--demo list`, no backend) with `CLAUDE_SWITCHER_POPOVER_BENCH=<file>`: it frees the
 // popover's webview and opens it 5 times, writes the trace of each opening (core steps and page steps, ms since the
@@ -19,6 +20,9 @@ const app = opt("app");
 const maxMs = Number(opt("max-ms", 1500));
 const medianMs = Number(opt("median-ms", 700));
 const outFile = path.resolve(opt("out", path.join(os.tmpdir(), "popover-bench.json")));
+// `--early`: the macOS window is on screen while its page loads (CLAUDE_SWITCHER_POPOVER_EARLY=1), for comparison.
+const early = args.includes("--early");
+const gap = opt("gap");
 if (!app) {
   console.error("usage: popover.mjs --app <binary> [--out file.json] [--max-ms 1500] [--median-ms 700]");
   process.exit(2);
@@ -35,9 +39,13 @@ fs.rmSync(outFile, { force: true });
 await new Promise((resolve, reject) => {
   const child = spawn(app, ["--demo", "list"], {
     stdio: "inherit",
-    env: { ...process.env, CLAUDE_SWITCHER_POPOVER_BENCH: outFile, CLAUDE_SWITCHER_NO_UPDATE: "1" },
+    env: {
+      ...process.env, CLAUDE_SWITCHER_POPOVER_BENCH: outFile, CLAUDE_SWITCHER_NO_UPDATE: "1",
+      ...(early ? { CLAUDE_SWITCHER_POPOVER_EARLY: "1" } : {}), ...(gap ? { CLAUDE_SWITCHER_POPOVER_BENCH_GAP: gap } : {}),
+    },
   });
-  const timer = setTimeout(() => { child.kill(); reject(new Error("the bench did not finish within 120 s")); }, 120_000);
+  const limit = 120_000 + 5 * 1000 * Number(gap ?? 0);
+  const timer = setTimeout(() => { child.kill(); reject(new Error(`the bench did not finish within ${limit / 1000} s`)); }, limit);
   child.on("exit", () => { clearTimeout(timer); resolve(undefined); });
   child.on("error", reject);
 });

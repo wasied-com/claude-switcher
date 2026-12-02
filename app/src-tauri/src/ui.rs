@@ -480,6 +480,12 @@ pub fn popover_lost_focus(app: &AppHandle) {
 /// Benchmark of the cold opening (`CLAUDE_SWITCHER_POPOVER_BENCH=<file.json>` with `--demo list`): the webview is
 /// freed and the popover opened `runs` times; the traces go to `file` and the app quits. The CI bounds the delays.
 pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize) {
+    // Rest between the freeing of the webview and the next opening (`CLAUDE_SWITCHER_POPOVER_BENCH_GAP`, seconds):
+    // a minute or more is the case of a click after a rest (no WebKit process kept warm).
+    let gap = std::env::var("CLAUDE_SWITCHER_POPOVER_BENCH_GAP")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(Duration::from_millis(1500), Duration::from_secs_f64);
     std::thread::spawn(move || {
         let mut traces = Vec::new();
         std::thread::sleep(Duration::from_secs(3));
@@ -497,7 +503,7 @@ pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize
                 }
                 *ctl.trace.lock().expect("trace lock") = None;
             });
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(gap);
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || show_popover(&handle));
             let deadline = Instant::now() + Duration::from_secs(20);
