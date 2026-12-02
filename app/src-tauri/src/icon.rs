@@ -173,9 +173,11 @@ pub fn draw(initials: &str, percent: u32, title: Option<&str>, scale: f32, color
 
     // Title, its line box (ascent + descent) centred on the ring like a flex row with align-items: center.
     if let Some(title) = title {
+        // As WebKit lays out a line of `line-height: normal`: ascent and descent rounded to whole CSS pixels, the line
+        // box centred, the baseline on a whole pixel (measured on the parity bench against WKWebView).
         let (asc, desc) = ascent_descent_em(&medium);
-        let baseline = height_pt / 2.0 - (asc + desc) * TITLE_SIZE / 2.0 + asc * TITLE_SIZE;
-        // Snapped to a whole pixel, as a browser draws a text baseline.
+        let (asc, desc) = ((asc * TITLE_SIZE).round(), (desc * TITLE_SIZE).round());
+        let baseline = (height_pt - (asc + desc)) / 2.0 + asc;
         draw_text(
             &mut pixmap,
             &medium,

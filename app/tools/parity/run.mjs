@@ -24,7 +24,7 @@ import path from "node:path";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { PNG } from "pngjs";
-import { compare, crop, place, readPng, writePng } from "./compare.mjs";
+import { compare, compareGlyphs, crop, place, readPng, writePng } from "./compare.mjs";
 
 const args = process.argv.slice(2);
 const opt = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -170,7 +170,9 @@ function flatten(png, rgb) {
 /**
  * Tray icon against the mockup's bar item, rendered by the same webview (on white or black): the item has 7 px of
  * padding on each side (macOS: 22 px high; Windows: 40 px); the app's image is its content, vertically centred in it
- * (macOS draws its status items centred in the bar, Windows its tray icons centred in their button).
+ * (macOS draws its status items centred in the bar, Windows its tray icons centred in their button). Two text
+ * engines draw these small glyphs, so they are compared glyph by glyph (compare.mjs `compareGlyphs`): same place and
+ * weight, edges free.
  */
 function compareTray(name, boxes) {
   const box = boxes[name];
@@ -183,7 +185,7 @@ function compareTray(name, boxes) {
   const placed = place(icon, ref.width, ref.height, 14, Math.round((ref.height - icon.height) / 2));
   const bg = name.startsWith("dark") ? [0, 0, 0] : [255, 255, 255];
   const actual = flatten(placed, bg);
-  return { ...compare(ref, actual), actual };
+  return { ...compareGlyphs(ref, actual), actual };
 }
 
 if (!args.includes("--skip-capture")) await capture();
@@ -192,11 +194,12 @@ const boxes = JSON.parse(fs.readFileSync(boxesFile, "utf8"));
 
 const report = {};
 const line = (name, r) => {
-  report[name] = { width: r.width, height: r.height, layout: r.layout, smoothing: r.smoothing, ratio: r.ratio };
+  report[name] = { width: r.width, height: r.height, layout: r.layout, smoothing: r.smoothing, ratio: r.ratio, ...(r.moved?.length && { moved: r.moved }) };
   writePng(path.join(out, "diff", `${name}.png`), r.diff);
   writePng(path.join(out, "real", `${name}.png`), r.actual);
   const pct = (r.ratio * 100).toFixed(3);
-  console.log(`${r.layout === 0 ? "OK  " : "GAP "} ${name.padEnd(36)} layout ${String(r.layout).padStart(6)} px (${pct} %)  smoothing ${r.smoothing} px`);
+  console.log(`${r.layout === 0 ? "OK  " : "GAP "} ${name.padEnd(36)} layout ${String(r.layout).padStart(6)} px (${pct} %)  smoothing ${r.smoothing} px`
+    + (r.moved?.length ? `  moved: ${r.moved.join("; ")}` : ""));
 };
 
 for (const theme of THEMES) {

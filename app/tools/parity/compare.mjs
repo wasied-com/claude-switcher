@@ -49,6 +49,70 @@ export function compare(reference, actual) {
   return { width, height, layout, smoothing, ratio: layout / (width * height), diff };
 }
 
+/** Largest centroid move (device pixels) of a glyph that still counts as the same place. */
+export const GLYPH_MOVE = 0.25;
+
+/**
+ * Compares two images of glyphs drawn by two rasterisers (the tray icon: the app draws it with tiny-skia, the mockup
+ * with the OS's text engine). pixelmatch tells anti-aliasing apart on large text but not on a 16-point letter whose
+ * hinting snaps a bar to another row: so each glyph (a run of columns holding ink on either side) is measured, and
+ * when its ink centroid has moved less than GLYPH_MOVE pixel and its ink weighs the same (within 5 %), its remaining
+ * differing pixels that a 1-pixel neighbour of the other image explains are glyph smoothing (yellow). A glyph that
+ * moved, grew or changed weight keeps every gap red, and is listed in `moved`.
+ * @returns {ReturnType<typeof compare> & {moved: string[]}}
+ */
+export function compareGlyphs(reference, actual) {
+  const r = compare(reference, actual);
+  const { width, height } = r;
+  const lum = (png, i) => 0.299 * png.data[i] + 0.587 * png.data[i + 1] + 0.114 * png.data[i + 2];
+  const bg = lum(reference, 0);
+  const ink = (png, x, y) => Math.abs(lum(png, (y * width + x) * 4) - bg);
+  const columns = [];
+  for (let x = 0; x < width; x++) {
+    let any = false;
+    for (let y = 0; y < height && !any; y++) any = ink(reference, x, y) > 8 || ink(actual, x, y) > 8;
+    columns.push(any);
+  }
+  const runs = [];
+  for (let x = 0; x < width; x++) {
+    if (!columns[x]) continue;
+    const start = x;
+    while (x + 1 < width && columns[x + 1]) x++;
+    runs.push([start, x]);
+  }
+  const moved = [];
+  for (const [x0, x1] of runs) {
+    const centroid = png => {
+      let w = 0, sx = 0, sy = 0;
+      for (let y = 0; y < height; y++) for (let x = x0; x <= x1; x++) { const v = ink(png, x, y); w += v; sx += v * x; sy += v * y; }
+      return { w, x: sx / (w || 1), y: sy / (w || 1) };
+    };
+    const a = centroid(reference), b = centroid(actual);
+    const same = Math.abs(a.x - b.x) < GLYPH_MOVE && Math.abs(a.y - b.y) < GLYPH_MOVE && Math.abs(a.w - b.w) <= 0.05 * Math.max(a.w, b.w);
+    if (!same) { moved.push(`columns ${x0}-${x1}: moved ${(b.x - a.x).toFixed(2)},${(b.y - a.y).toFixed(2)} px, ink ${(b.w / (a.w || 1)).toFixed(3)}`); continue; }
+    for (let y = 0; y < height; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = (y * width + x) * 4;
+        if (!(r.diff.data[i] === 230 && r.diff.data[i + 1] === 0 && r.diff.data[i + 2] === 0)) continue;
+        const explained = (from, to) => {
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+            if (Math.abs(lum(from, i) - lum(to, (ny * width + nx) * 4)) <= 0.1 * 255) return true;
+          }
+          return false;
+        };
+        if (explained(reference, actual) && explained(actual, reference)) {
+          r.diff.data.set([255, 196, 0], i);
+          r.layout--;
+          r.smoothing++;
+        }
+      }
+    }
+  }
+  return { ...r, ratio: r.layout / (width * height), moved };
+}
+
 /** Compares a capture of the app with its mockup shot, cropping the capture to the shot. */
 export function compareShot(referenceFile, actualFile) {
   const reference = readPng(referenceFile);
