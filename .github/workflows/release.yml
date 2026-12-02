@@ -7,9 +7,15 @@
 # and a draft is seen neither by the public nor by the updater ("latest" only ever names a published release).
 name: release
 
+# Where a release comes from:
+#   main            every push (a release happens only when the commits ask for it);
+#   release/**      a real release of that commit, started by pushing the branch (the first release of the repository:
+#                   create the branch from the commit that is merged into main, so that the tag stays reachable);
+#   wave2/release   a DRY RUN (everything is built, signed, notarised and verified, the draft is discarded);
+#   workflow_dispatch  once this file is on the default branch (dry_run chooses).
 on:
   push:
-    branches: [main]
+    branches: [main, wave2/release, "release/**"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -43,8 +49,7 @@ jobs:
         run: npm test
 
   version:
-    # main releases on its own; a branch of wave 2 releases only when started by hand (dry run or the first release).
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/wave2/')))
+    if: github.event_name != 'pull_request'
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -52,6 +57,7 @@ jobs:
       release: ${{ steps.next.outputs.release }}
       version: ${{ steps.next.outputs.version }}
       previous: ${{ steps.next.outputs.previous }}
+      dry: ${{ steps.mode.outputs.dry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +65,18 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+      - id: mode
+        name: Dry run (nothing is published) or real release
+        env:
+          DRY_INPUT: ${{ inputs.dry_run }}
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          dry=false
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$DRY_INPUT" = "true" ]; then dry=true; fi
+          if [ "$REF" = "refs/heads/wave2/release" ]; then dry=true; fi
+          echo "dry=$dry" >> "$GITHUB_OUTPUT"
+          echo "dry run: $dry"
       - id: next
         run: node scripts/next-version.mjs
 
@@ -381,13 +399,13 @@ jobs:
           fi
           echo "$actual"
       - name: Dry run - the draft is discarded, nothing is published and no tag is left
-        if: inputs.dry_run == true
+        if: needs.version.outputs.dry == 'true'
         run: |
           gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           echo "dry run: draft $RELEASE_ID of v$VERSION discarded after a complete, verified build"
       - name: Publish (notes, public and latest in one change)
-        if: inputs.dry_run != true
+        if: needs.version.outputs.dry != 'true'
         run: gh release edit "v$VERSION" --notes-file notes.md --draft=false --latest
       - name: The public update file names this version and every file passes
-        if: inputs.dry_run != true
+        if: needs.version.outputs.dry != 'true'
         run: node scripts/verify-release.mjs public "$VERSION"
