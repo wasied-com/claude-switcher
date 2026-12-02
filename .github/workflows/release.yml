@@ -202,7 +202,7 @@ jobs:
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY
           fi
           cd app
-          npx tauri build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+          npx tauri build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" -- --locked
       # A Mac release with the Developer ID secrets must open without any warning: signed by the team, hardened runtime,
       # notarised and stapled, accepted by Gatekeeper as an application downloaded from the Internet. Anything less fails.
       - name: Verify the macOS signature, notarisation and Gatekeeper verdict
