@@ -69,8 +69,16 @@ if ($Mode -eq 'minimized') {
                 $script:wasRestored = $true
                 $cookies.Visible = $true; $start.Visible = $true
                 Log 'restored'
+                $probe.Start()
             }
         })
+    # 300 ms after the restore (the script waits 1.5 s before its first read), is this window the foreground one?
+    # The Activated events are logged too, but they also come from the UIA proxy of WinForms buttons, whose Invoke
+    # gives the button the focus before clicking it (Chromium's own provider does not): only this probe is the verdict.
+    Add-Type -Namespace Fixture -Name Fg -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+    $probe = New-Object System.Windows.Forms.Timer
+    $probe.Interval = 300
+    $probe.Add_Tick({ $probe.Stop(); Log ('foreground after restore: ' + $(if ([Fixture.Fg]::GetForegroundWindow() -eq $form.Handle) { 'yes' } else { 'no' })) })
     $form.Add_Activated({ if ($script:wasRestored) { Log 'activated after restore' } else { Log 'activated while minimized' } })
     $cookies.Visible = $false; $start.Visible = $false
 }
