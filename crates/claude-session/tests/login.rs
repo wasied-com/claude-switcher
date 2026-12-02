@@ -25,6 +25,9 @@ enum OnCode {
     /// The app signs in as the target with the session cookie only: no OAuth token yet (Windows MSIX 18.x, measured
     /// 2026-12-02 on CHATONPC: "nothing usable is held (cold miss)" after a successful sign-in).
     SignInWithoutTokens,
+    /// Same, and the app has not written lastKnownAccountUuid yet: only the journal names the account (measured
+    /// 2026-12-02 on CHATONPC: lastKnownAccountUuid absent while "Login-state transition ... -> <uuid>" is logged).
+    SignInWithoutUuid,
     /// The code is wrong: nothing happens.
     Nothing,
 }
