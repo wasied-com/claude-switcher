@@ -68,7 +68,7 @@ function webviews(pid) {
 }
 
 const before = process.platform === "win32" ? [] : webviews(-1);
-const child = spawn(app, [], { stdio: "ignore" });
+const child = spawn(app, [], { stdio: "ignore", env: { ...process.env, CLAUDE_SWITCHER_NO_UPDATE: "1" } });
 let exited = null;
 child.on("exit", code => { exited = code; });
 await sleep(settle * 1000);

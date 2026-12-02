@@ -27,7 +27,12 @@ fn quiet(app: &AppHandle) -> bool {
     !busy && !open
 }
 
+/// `CLAUDE_SWITCHER_NO_UPDATE=1` turns the updater off (idle measure of the CI: a build 0.0.0 would otherwise update
+/// itself to the published release in the middle of the measure and exit).
 pub fn start(app: AppHandle) {
+    if std::env::var("CLAUDE_SWITCHER_NO_UPDATE").as_deref() == Ok("1") {
+        return;
+    }
     app.manage(Pending::default());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
