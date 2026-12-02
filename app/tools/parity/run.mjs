@@ -6,7 +6,7 @@
 // The reference of each window is the mockup itself, rendered by the very same webview as the app (same engine, same
 // version, same scale): a browser driven by Playwright ships another WebKit or Chromium build, whose rounding of font
 // metrics moves centred text by a device pixel, a gap of engines and not of design. The reference directory, made by
-// reference.mjs (the mockup in Playwright's engine), only serves the tray icons, which the app draws itself.
+// reference.mjs (the mockup in Playwright's engine), only checks the sizes of the shots.
 //
 // 1. Serves the mockup (fonts from the app's own copy) on 127.0.0.1 and starts the app with
 //    `--parity <out>/raw --fixture <file> --mockup <url>`: it renders the 6 popover states and the 2 notifications
@@ -14,8 +14,8 @@
 //    factor of 2, captures each one and draws its tray icons; then it opens the mockup page in the same webview and,
 //    shot by shot, has it isolate the shot at the top left corner (the page reports the shot's box here), captures it
 //    into `<out>/raw/mockup/`, and quits.
-// 2. Compares each capture with the mockup shot of the same name, cropped to the shot's box, and each tray icon with
-//    the tray references (`<reference>/tray/`).
+// 2. Compares each capture with the mockup shot of the same name, cropped to the shot's box, and the tray icon of
+//    this OS with the mockup's bar item.
 // 3. Writes `<out>/diff/<name>.png` (red = layout gap, yellow = glyph smoothing), `<out>/real/<name>.png` (the
 //    capture, cropped like the shot), `<out>/mockup/<name>.png` (the reference, cropped) and `<out>/report.json`, prints one line per state, and fails if any state has a
 //    layout gap. Glyph smoothing (each OS rasterises letters its own way) is reported, not failed.
@@ -53,7 +53,10 @@ const boxesFile = path.join(out, "mockup-boxes.json");
  * changes); it pins the animations at the same instant as the app (common.js `pinAnimations`) and, two frames later,
  * sends the shot's box to the bench (`/ready/<name>`). Animations are frozen as for the shots.
  */
-const ISOLATE = `<style>*{animation-play-state:paused!important;animation-delay:-0.3s!important}html,body{overflow:hidden}</style>
+const ISOLATE = `<style>*{animation-play-state:paused!important;animation-delay:-0.3s!important}html,body{overflow:hidden}
+html.tray-light{background:#fff!important}html.tray-dark{background:#000!important}
+html[class*=tray-] :is(body,.band,.stage.wall,.menubar,.mb-item.ours,.taskbar,.tb-btn.ours){background:transparent!important;
+backdrop-filter:none!important;box-shadow:none!important;border-color:transparent!important}</style>
 <script>
 (() => {
   const touched = [];
@@ -61,12 +64,19 @@ const ISOLATE = `<style>*{animation-play-state:paused!important;animation-delay:
   const report = (name, box) => fetch("/ready/" + encodeURIComponent(name), { method: "POST", body: JSON.stringify(box) });
   window.__shot = async name => {
     for (const [el, old] of touched.splice(0).reverse()) old === null ? el.removeAttribute("style") : el.setAttribute("style", old);
-    const el = document.querySelector('[data-shot="' + CSS.escape(name) + '"]');
+    document.documentElement.className = "";
+    // A tray icon: the item of the menu bar (macOS) or of the taskbar (Windows), alone on white or black.
+    const tray = name.match(/^(light|dark)-7-tray-(mac|windows)$/);
+    if (tray) document.documentElement.className = "tray-" + tray[1];
+    const el = tray
+      ? document.querySelector('[data-shot="' + tray[1] + "-7-barre-" + tray[2] + '"] ' + (tray[2] === "mac" ? ".mb-item.ours" : ".tb-btn.ours"))
+      : document.querySelector('[data-shot="' + CSS.escape(name) + '"]');
     if (!el) return report(name, {});
     for (let n = el; n.parentElement; n = n.parentElement) {
       const p = n.parentElement;
       for (const s of p.children) if (s !== n && !["HEAD", "STYLE", "SCRIPT"].includes(s.tagName)) keep(s, { display: "none" });
-      keep(p, { margin: "0", padding: "0", border: "0", gap: "0", justifyContent: "flex-start", alignItems: "flex-start" });
+      keep(p, { margin: "0", padding: "0", border: "0", gap: "0", justifyContent: "flex-start", alignItems: "flex-start",
+        position: "static", transform: "none", height: "auto" });
     }
     keep(el, { margin: "0" });
     for (const a of document.getAnimations()) if ("animationName" in a) { a.pause(); a.currentTime = 0; }
@@ -158,22 +168,22 @@ function flatten(png, rgb) {
 }
 
 /**
- * Tray icon against its mockup reference. The reference is the whole bar item (macOS: 7 px of padding on each side
- * and 22 px high; Windows: 7 px of padding, 40 px high); the app's image is the content, vertically centred in it
+ * Tray icon against the mockup's bar item, rendered by the same webview (on white or black): the item has 7 px of
+ * padding on each side (macOS: 22 px high; Windows: 40 px); the app's image is its content, vertically centred in it
  * (macOS draws its status items centred in the bar, Windows its tray icons centred in their button).
  */
-function compareTray(theme, kind) {
-  const refFile = path.join(reference, "tray", `${theme}-7-tray-${kind}.png`);
-  const actFile = path.join(raw, `${theme}-7-tray-${kind}.png`);
-  if (!fs.existsSync(refFile) || !fs.existsSync(actFile)) return null;
-  const ref = readPng(refFile);
+function compareTray(name, boxes) {
+  const box = boxes[name];
+  const actFile = path.join(raw, `${name}.png`);
+  if (!box || box.width === undefined || !fs.existsSync(actFile)) return null;
+  if (box.x !== 0 || box.y !== 0) throw new Error(`${name}: the isolated tray item sits at ${box.x},${box.y}, not 0,0`);
+  const ref = crop(readPng(path.join(raw, "mockup", `${name}.png`)), 0, 0, Math.round(box.width * 2), Math.round(box.height * 2));
+  writePng(path.join(out, "mockup", `${name}.png`), ref);
   const icon = readPng(actFile);
-  const x = 14;
-  const y = Math.round((ref.height - icon.height) / 2);
-  const placed = place(icon, ref.width, ref.height, x, y);
-  const bg = theme === "dark" ? [0, 0, 0] : [255, 255, 255];
-  const r = compare(flatten(ref, bg), flatten(placed, bg));
-  return { ...r, actual: flatten(placed, bg) };
+  const placed = place(icon, ref.width, ref.height, 14, Math.round((ref.height - icon.height) / 2));
+  const bg = name.startsWith("dark") ? [0, 0, 0] : [255, 255, 255];
+  const actual = flatten(placed, bg);
+  return { ...compare(ref, actual), actual };
 }
 
 if (!args.includes("--skip-capture")) await capture();
@@ -196,11 +206,12 @@ for (const theme of THEMES) {
     if (!fs.existsSync(actFile)) { console.log(`MISS ${name}: no capture`); report[name] = { missing: true }; continue; }
     line(name, compareShot(name, boxes));
   }
-  for (const kind of ["mac", "windows"]) {
-    const r = compareTray(theme, kind);
-    if (r) line(`${theme}-7-tray-${kind}`, r);
-    else { console.log(`MISS ${theme}-7-tray-${kind}`); report[`${theme}-7-tray-${kind}`] = { missing: true }; }
-  }
+  // The icon of this OS only: the other OS's bar is drawn by the other runner's webview.
+  const kind = process.platform === "darwin" ? "mac" : "windows";
+  const trayName = `${theme}-7-tray-${kind}`;
+  const r = compareTray(trayName, boxes);
+  if (r) line(trayName, r);
+  else { console.log(`MISS ${trayName}`); report[trayName] = { missing: true }; }
 }
 fs.writeFileSync(path.join(out, "report.json"), JSON.stringify(report, null, 2));
 const gaps = Object.entries(report).filter(([, r]) => r.missing || r.layout > 0).map(([n]) => n);

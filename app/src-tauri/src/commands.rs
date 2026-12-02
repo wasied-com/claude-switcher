@@ -149,8 +149,8 @@ pub fn parity_tray(app: AppHandle, theme: String) -> Result<(), String> {
 
 /// End of the app's own captures. With `--mockup <url>`, the reference comes next, in the same webview: the mockup
 /// page served at `url` (by the bench, `tools/parity/run.mjs`) is opened once; for each capture, `__shot(<name>)`
-/// isolates that shot at the top left corner and tells the bench it is ready, and the webview is captured into
-/// `<dir>/mockup/<name>.png`. Same engine, same version, same scale on both sides: what differs is the markup and CSS.
+/// isolates that shot (a tray icon: its bar item, on white or black) at the top left corner and tells the bench it is
+/// ready, and the webview is captured into `<dir>/mockup/<name>.png`. Same engine, same version, same scale on both sides: what differs is the markup and CSS.
 #[tauri::command]
 pub async fn parity_done(app: AppHandle, window: WebviewWindow) {
     let mode = core::state(&app).mode.clone();
@@ -186,8 +186,7 @@ async fn parity_mockup(window: &WebviewWindow, out: &Path, page: &str) -> Result
         .map_err(|e| e.to_string())?
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
-            let stem = name.strip_suffix(".png")?;
-            (!stem.contains("-7-tray-")).then(|| stem.to_owned())
+            name.strip_suffix(".png").map(str::to_owned)
         })
         .collect();
     names.sort();

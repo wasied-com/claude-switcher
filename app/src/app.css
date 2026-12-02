@@ -11,6 +11,8 @@ body { display: flex; align-items: flex-start; -webkit-user-select: none; user-s
    mockup shots (same background under the shadow). */
 html.parity body { background: var(--page); }
 html.parity .stage.wall { margin: 0; }
+/* Animations frozen as in the mockup shots (demo and parity: common.js `freezeAnimations`). */
+html.frozen * { animation-play-state: paused !important; animation-delay: -0.3s !important; }
 
 /* Lock screen: the error sits under the button without moving the centred block. */
 .lock form { position: relative; }

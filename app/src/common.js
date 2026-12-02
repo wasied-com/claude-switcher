@@ -217,9 +217,8 @@ export async function fontsReady() {
 
 /** Freezes the animations in a stable pose, exactly as the mockup capture script did (design/_scratch/shoot.js). */
 export function freezeAnimations() {
-  const st = document.createElement("style");
-  st.textContent = "*{animation-play-state:paused!important;animation-delay:-0.3s!important}";
-  document.head.appendChild(st);
+  // The rule lives in app.css (`html.frozen`): the content security policy drops a <style> element made here.
+  document.documentElement.classList.add("frozen");
 }
 
 /**

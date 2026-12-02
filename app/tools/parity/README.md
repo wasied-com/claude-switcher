@@ -8,15 +8,15 @@ size, colour, spacing, radius or shadow fails the bench.
 
 1. `reference.mjs --browser <webkit|chromium> --out <ref>`: opens `design/mockup.html` (the validated mockup with the
    fictional accounts of `src/demo-fixture.json`) in Playwright's engine for the OS (WebKit on macOS, Chromium on
-   Windows) at a device scale factor of 2: each `[data-shot]` element (`<ref>/<shot>.png`, used to check the size of
-   the shots) and the tray icon alone (`<ref>/tray/`, the reference of the icons the app draws itself).
+   Windows) at a device scale factor of 2 and captures each `[data-shot]` element (`<ref>/<shot>.png`): the bench
+   checks that the shots it renders in the app's webview have the same sizes.
 2. `run.mjs --app <binary> --reference <ref> --fixture src/demo-fixture.json --out <out>`: serves the mockup on
    127.0.0.1 (Inter from the app's own copy, `src/fonts/`) and starts the app with
    `--parity <out>/raw --fixture <file> --mockup <url>`. The app renders the 6 popover states and the 2 notifications,
    light and dark, in its real webview at scale 2 (macOS: `_setOverrideDeviceScaleFactor:` then
    `takeSnapshotWithConfiguration`; Windows: `RasterizationScale = 2` then `CapturePreview`), draws its tray icons,
-   then opens the mockup in the same webview once per shot (`?shot=<name>`: the page isolates the shot at the top
-   left corner and reports its box) and captures it too. Both sides are drawn by the same engine build: Playwright's
+   then opens the mockup in the same webview and, shot by shot (and for the tray icon, the bar item of this OS on
+   white or black), has the page isolate it at the top left corner and report its box, and captures it too. Both sides are drawn by the same engine build: Playwright's
    WebKit and Chromium are other builds than the system WKWebView and WebView2, and their rounding of font metrics
    alone moves centred text by a device pixel. Each pair is compared (`compare.mjs`, pixelmatch, threshold 0.1,
    anti-aliased pixels counted apart).
