@@ -202,6 +202,7 @@ impl FirstLoginMeter {
             LoginEvent::WaitingForCode { .. } => 45,
             LoginEvent::EnteringCode => 65,
             LoginEvent::Verifying { .. } => 78,
+            LoginEvent::FlushingCookies { .. } => 85,
             LoginEvent::SavingSession => 92,
             LoginEvent::Done => 100,
             LoginEvent::RollingBack | LoginEvent::RolledBack => {
@@ -257,6 +258,7 @@ fn login_error(e: &LoginError) -> SwitchError {
         LoginError::NoCode { .. } => SwitchError::NoSignInCode,
         LoginError::VerifyFailed { .. } => SwitchError::SignInNotConfirmed,
         LoginError::NotReopened(_) => SwitchError::ClaudeDidNotReopen,
+        LoginError::NotPersisted { .. } => SwitchError::SignInNotConfirmed,
         LoginError::RollbackFailed { .. } => SwitchError::Other("Retour arrière impossible".into()),
         LoginError::Session { .. } => SwitchError::Other("Erreur de session".into()),
     }

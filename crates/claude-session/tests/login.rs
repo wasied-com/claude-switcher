@@ -36,6 +36,8 @@ struct FakeUi {
     on_code: OnCode,
     fail_email: Mutex<Option<UiError>>,
     not_ready: Mutex<Option<UiError>>,
+    /// Chromium only writes its cookies later: the session cookie reaches the file after this delay.
+    cookie_delay: Mutex<Option<std::time::Duration>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -77,7 +79,19 @@ impl LoginUi for FakeUi {
         )
         .unwrap();
         std::fs::create_dir_all(self.env_profile.cookies.parent().unwrap()).unwrap();
-        std::fs::write(&self.env_profile.cookies, cookie_bytes("NEW")).unwrap();
+        let delay = *self.cookie_delay.lock().unwrap();
+        match delay {
+            None => std::fs::write(&self.env_profile.cookies, cookie_bytes("NEW")).unwrap(),
+            Some(d) => {
+                // the file exists (empty schema) but the session cookie is only flushed later
+                std::fs::write(&self.env_profile.cookies, b"SQLite format 3\0EMPTY").unwrap();
+                let path = self.env_profile.cookies.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(d);
+                    let _ = std::fs::write(path, cookie_bytes("NEW"));
+                });
+            }
+        }
         self.app
             .log("main.log", &format!("signed in accountId={account}"));
         self.app
@@ -167,6 +181,7 @@ fn rig(layout: Layout, pending: usize, on_code: OnCode) -> Rig {
         on_code,
         fail_email: Mutex::new(None),
         not_ready: Mutex::new(None),
+        cookie_delay: Mutex::new(None),
         log: log.clone(),
     };
     let codes = FakeCodes::new(log.clone(), pending);
@@ -436,6 +451,7 @@ fn a_profile_without_a_session_signs_in_without_a_departure_copy() {
         on_code: OnCode::SignIn,
         fail_email: Mutex::new(None),
         not_ready: Mutex::new(None),
+        cookie_delay: Mutex::new(None),
         log: log.clone(),
     };
     let codes = FakeCodes::new(log, 0);
@@ -469,4 +485,57 @@ fn a_missing_permission_is_refused_before_anything_is_touched() {
     assert!(r.log.lock().unwrap().is_empty(), "nothing was requested");
     assert!(r.env.app.running(), "the app was never closed");
     assert_eq!(r.env.config_json(), config_for(uuid(UUID_A), "A", true));
+}
+
+#[test]
+fn the_app_is_not_closed_before_chromium_flushed_the_session_cookie() {
+    // Defect measured on pcportable: the app was killed 27 s after the cookie was set (Chromium flushes every
+    // ~30 s), so the vault copy had no session and Claude came back on its sign-in screen.
+    let r = rig(Layout::Windows, 0, OnCode::SignIn);
+    *r.ui.cookie_delay.lock().unwrap() = Some(std::time::Duration::from_millis(400));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let opts = fast()
+        .with_cookie_flush_timeout(std::time::Duration::from_secs(5))
+        .on_event(move |e| sink.lock().unwrap().push(e.clone()));
+    r.env
+        .switcher
+        .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &opts)
+        .unwrap();
+    let b = r.env.vault().load(uuid(UUID_B)).unwrap();
+    assert_eq!(b.cookies, cookie_bytes("NEW"), "the copy holds the flushed session");
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, LoginEvent::FlushingCookies { .. }))
+    );
+}
+
+#[test]
+fn a_session_lost_at_the_restart_is_an_error_and_the_old_session_is_back() {
+    let r = rig(Layout::Windows, 0, OnCode::SignIn);
+    // launch 0: sign-in screen, launch 1: the final relaunch drops the session, launch 2: the rollback
+    r.env.app.scenarios(vec![
+        Scenario::NoJournal,
+        Scenario::DropSession,
+        Scenario::Healthy,
+    ]);
+    let err = r
+        .env
+        .switcher
+        .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LoginError::NotPersisted {
+                rollback: RollbackOutcome::Done
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(!r.env.vault().has(uuid(UUID_B)), "the dead copy is discarded");
+    assert_profile_is_a(&r.env);
 }

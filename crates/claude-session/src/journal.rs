@@ -24,6 +24,8 @@ pub struct JournalScan {
     pub auth_failure: bool,
     /// A line names the account asked for (`scan_account`): `accountId=<uuid>` or `acct:<uuid>`.
     pub account_mentioned: bool,
+    /// The app reported the sign-in screen (`no session`, `at the login page`).
+    pub signed_out: bool,
 }
 
 /// `now` in local time, truncated to the second (the journal has no sub-second).
@@ -142,6 +144,9 @@ pub fn scan_account(
             }
             if line_is_auth_failure(line) {
                 out.auth_failure = true;
+            }
+            if line.contains("reason: 'no session'") || line.contains("at the login page") {
+                out.signed_out = true;
             }
         }
     }

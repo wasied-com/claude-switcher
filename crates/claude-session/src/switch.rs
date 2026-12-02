@@ -42,7 +42,8 @@ type Callback = Box<dyn Fn(&SwitchEvent) + Send + Sync>;
 
 /// Timings and callback of a switch.
 pub struct SwitchOptions {
-    /// Wait after the polite close request before killing (default 20 s).
+    /// Wait after the polite close request before killing (default 20 s; 8 s on Windows, where Claude never quit
+    /// on the close request in the real tests: the full wait was always followed by the kill).
     pub graceful_timeout: Duration,
     /// Wait for all processes to be gone after the kill (default 10 s).
     pub kill_timeout: Duration,
@@ -58,7 +59,7 @@ pub struct SwitchOptions {
 impl Default for SwitchOptions {
     fn default() -> Self {
         SwitchOptions {
-            graceful_timeout: Duration::from_secs(20),
+            graceful_timeout: Duration::from_secs(if cfg!(windows) { 8 } else { 20 }),
             kill_timeout: Duration::from_secs(10),
             settle: Duration::from_secs(2),
             verify_timeout: Duration::from_secs(60),

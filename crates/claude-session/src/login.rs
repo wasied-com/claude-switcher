@@ -110,6 +110,11 @@ pub enum LoginEvent {
     Verifying {
         elapsed_secs: u64,
     },
+    /// Signed in: waiting for Claude to write the new session to its cookie file (Chromium only flushes its
+    /// cookies about every 30 s; closing earlier loses the session). Seconds since the sign-in was confirmed.
+    FlushingCookies {
+        elapsed_secs: u64,
+    },
     /// Signed in: Claude is closed once to copy the new session, then relaunched.
     SavingSession,
     RollingBack,
@@ -132,6 +137,9 @@ pub struct LoginOptions {
     pub code_timeout: Duration,
     /// Period of the code polls (default 2 s).
     pub code_poll: Duration,
+    /// Longest wait for Claude to write the new session to its cookie file once the sign-in is confirmed
+    /// (default 45 s; Chromium flushes its cookies about every 30 s).
+    pub cookie_flush_timeout: Duration,
     on_event: Option<LoginCallback>,
 }
 
@@ -146,6 +154,7 @@ impl Default for LoginOptions {
             verify_timeout: s.verify_timeout,
             code_timeout: Duration::from_secs(180),
             code_poll: Duration::from_secs(2),
+            cookie_flush_timeout: Duration::from_secs(45),
             on_event: None,
         }
     }
@@ -178,6 +187,10 @@ impl LoginOptions {
     }
     pub fn with_code_poll(mut self, d: Duration) -> Self {
         self.code_poll = d;
+        self
+    }
+    pub fn with_cookie_flush_timeout(mut self, d: Duration) -> Self {
+        self.cookie_flush_timeout = d;
         self
     }
     pub fn on_event(mut self, f: impl Fn(&LoginEvent) + Send + Sync + 'static) -> Self {
@@ -253,6 +266,10 @@ pub enum LoginError {
         reason: VerifyFailure,
         rollback: RollbackOutcome,
     },
+    /// Signed in, but after the restart Claude is back on its sign-in screen (the new session was not saved): the
+    /// copy was discarded and the previous session is back.
+    #[error("the new session was lost at the restart (rollback: {rollback:?})")]
+    NotPersisted { rollback: RollbackOutcome },
     /// Signed in and copied, but Claude did not come back up.
     #[error("signed in but the Claude app did not reopen: {0}")]
     NotReopened(String),
@@ -287,8 +304,10 @@ impl Switcher {
     ///    ([`LoginUi::submit_email`]);
     /// 4. poll for the code (up to `code_timeout`), type it ([`LoginUi::submit_code`]);
     /// 5. verify (`lastKnownAccountUuid` is the target, the journal says "account active and logged in", no 401);
-    /// 6. close the app once more, copy the new session to the vault, relaunch;
-    /// 7. any failure before 6 rolls back: close, restore the session of step 1, relaunch.
+    /// 6. wait until Claude has written the new session to its cookie file (it flushes every ~30 s), close the app
+    ///    once more, copy the new session to the vault, relaunch;
+    /// 7. check after the relaunch that Claude did not fall back on its sign-in screen (else the copy is discarded);
+    /// 8. any failure before the end rolls back: close, restore the session of step 1, relaunch.
     pub fn login(
         &self,
         target: Uuid,
@@ -431,7 +450,11 @@ impl Switcher {
             }));
         }
 
-        // 6. copy the new session (tokens rotate: the copy is taken with the app closed), relaunch
+        // 6. Chromium writes its cookies to disk about every 30 s: closing before the session cookie is in the file
+        // loses the session (measured: pcportable, killed 27 s after the cookie was set).
+        self.wait_cookie_flush(opts);
+
+        // copy the new session (tokens rotate: the copy is taken with the app closed), relaunch
         opts.emit(LoginEvent::SavingSession);
         if let Err(_e) = close(self) {
             return Err(
@@ -449,8 +472,19 @@ impl Switcher {
                 }),
             );
         }
+        let relaunched_at = journal::local_now_secs();
         if let Err(e) = self.vault().app().launch() {
             return Err(LoginError::NotReopened(e.to_string()));
+        }
+
+        // 7. the proof that matters: the app, restarted from the saved profile, is still signed in
+        if !self.verify_relaunch(target, relaunched_at, opts) {
+            let _ = self.vault().remove(target);
+            return Err(
+                self.login_fail(&pre, true, &sw, "session lost at restart".into(), |rollback| {
+                    LoginError::NotPersisted { rollback }
+                }),
+            );
         }
         opts.emit(LoginEvent::Done);
         Ok(LoginReport {
@@ -459,6 +493,54 @@ impl Switcher {
             saved_previous,
             elapsed: started.elapsed(),
         })
+    }
+
+    /// Waits (up to `cookie_flush_timeout`) until the cookie file holds the session cookie.
+    fn wait_cookie_flush(&self, opts: &LoginOptions) {
+        let start = Instant::now();
+        let mut last_emit = u64::MAX;
+        loop {
+            if cookie_file_has_session(&self.vault().profile().cookies) {
+                return;
+            }
+            if start.elapsed() >= opts.cookie_flush_timeout {
+                return;
+            }
+            let secs = start.elapsed().as_secs();
+            if secs != last_emit {
+                last_emit = secs;
+                opts.emit(LoginEvent::FlushingCookies { elapsed_secs: secs });
+            }
+            std::thread::sleep(opts.poll_interval);
+        }
+    }
+
+    /// After the final relaunch: true once the app is running on `target` and says it is logged in; false when it
+    /// fell back on its sign-in screen, or gave no proof within `verify_timeout`.
+    fn verify_relaunch(
+        &self,
+        target: Uuid,
+        since: chrono::NaiveDateTime,
+        opts: &LoginOptions,
+    ) -> bool {
+        let start = Instant::now();
+        loop {
+            let running = self.running();
+            let uuid = self.vault().profile().try_current_account().ok().flatten();
+            let scan = journal::scan(self.vault().profile(), since);
+            if running && uuid == Some(target) && scan.logged_in {
+                return true;
+            }
+            if (scan.signed_out && start.elapsed() >= Duration::from_secs(20))
+                || (running && uuid.is_none())
+            {
+                return false;
+            }
+            if start.elapsed() >= opts.verify_timeout {
+                return false;
+            }
+            std::thread::sleep(opts.poll_interval);
+        }
     }
 
     /// Removes the signed-in account from the profile: the 3 keys of `config.json` and the cookie database with its
@@ -562,6 +644,16 @@ impl Switcher {
             std::thread::sleep(opts.poll_interval);
         }
     }
+}
+
+/// Name of the cookie that holds the claude.ai session (the names are not encrypted in the cookie database).
+const SESSION_COOKIE: &[u8] = b"sessionKey";
+
+/// True when the cookie database on disk already holds the session cookie (proof of a Chromium flush).
+fn cookie_file_has_session(path: &std::path::Path) -> bool {
+    std::fs::read(path)
+        .map(|b| b.windows(SESSION_COOKIE.len()).any(|w| w == SESSION_COOKIE))
+        .unwrap_or(false)
 }
 
 enum WaitFailure {
