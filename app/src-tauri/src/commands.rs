@@ -118,7 +118,7 @@ pub async fn parity_begin(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub async fn parity_capture(app: AppHandle, window: WebviewWindow, name: String) -> Result<(), String> {
     let dir = parity_dir(&app)?;
-    let png = snapshot::capture(&window)?;
+    let png = snapshot::capture_stable(&window)?;
     std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())
 }
 
@@ -195,7 +195,7 @@ async fn parity_mockup(window: &WebviewWindow, out: &Path, page: &str) -> Result
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let png = snapshot::capture(window)?;
+        let png = snapshot::capture_stable(window)?;
         std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())?;
     }
     Ok(())

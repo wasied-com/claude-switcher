@@ -48,7 +48,8 @@ const boxesFile = path.join(out, "mockup-boxes.json");
 /**
  * Isolates the shot named by `?shot=` at the top left corner of the page: every element off its path is hidden and
  * its ancestors lose their padding, margins and centring (nothing inside the shot changes), then the shot's box is
- * sent to the bench once the fonts are in and two frames are painted. Animations are frozen as for the shots.
+ * sent to the bench once the fonts are in and two frames are painted. Animations are frozen and pinned at the same
+ * instant as in the app (common.js `pinAnimations`).
  */
 const ISOLATE = `<style>*{animation-play-state:paused!important;animation-delay:-0.3s!important}html,body{overflow:hidden}</style>
 <script>
@@ -64,6 +65,7 @@ const ISOLATE = `<style>*{animation-play-state:paused!important;animation-delay:
     Object.assign(p.style, { margin: "0", padding: "0", border: "0", gap: "0", justifyContent: "flex-start", alignItems: "flex-start" });
   }
   el.style.margin = "0";
+  for (const a of document.getAnimations()) if ("animationName" in a) { a.pause(); a.currentTime = 0; }
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   const b = el.getBoundingClientRect();
   await fetch("/ready/" + encodeURIComponent(name), { method: "POST", body: JSON.stringify({ x: b.left, y: b.top, width: b.width, height: b.height }) });

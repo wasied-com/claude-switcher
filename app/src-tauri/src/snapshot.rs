@@ -23,6 +23,21 @@ pub fn prepare<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
     platform::prepare(window)
 }
 
+/// PNG of the webview once its drawing is stable: two captures 200 ms apart give the same image (a capture taken
+/// right after a navigation can still show the previous paint).
+pub fn capture_stable<R: Runtime>(window: &WebviewWindow<R>) -> Result<Vec<u8>, String> {
+    let mut last = capture(window)?;
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(200));
+        let next = capture(window)?;
+        if next == last {
+            return Ok(next);
+        }
+        last = next;
+    }
+    Err("the webview drawing never settled".into())
+}
+
 /// PNG of the webview as it is drawn now.
 pub fn capture<R: Runtime>(window: &WebviewWindow<R>) -> Result<Vec<u8>, String> {
     let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>();

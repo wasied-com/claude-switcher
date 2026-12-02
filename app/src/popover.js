@@ -3,7 +3,7 @@
 // Three modes: live (driven by the Rust core), demo (`?demo=<state>`, fixed data, plays the switch like the mockup)
 // and parity (`?parity`, renders every state of the mockup one after the other and asks the core to capture them).
 import {
-  applyTheme, fontsReady, freezeAnimations, invoke, listen, notifHTML, popHTML, setHTML, settled, tauri, toView,
+  applyTheme, fontsReady, freezeAnimations, invoke, listen, notifHTML, pinAnimations, popHTML, setHTML, settled, tauri, toView,
 } from "./common.js";
 
 const params = new URLSearchParams(location.search);
@@ -94,6 +94,7 @@ async function parity() {
     for (const { shot, make } of Object.values(SCREENS)) {
       state = make(fx.scenario);
       setHTML(card, popHTML(state, accounts, now()));
+      pinAnimations();
       await settled();
       await invoke("parity_capture", { name: `${theme}-${shot}` });
     }
@@ -101,6 +102,7 @@ async function parity() {
     for (const [kind, suffix] of /** @type {const} */ ([["mac", "mac"], ["win", "windows"]])) {
       stage.className = "stage wall";
       setHTML(stage, notifHTML(kind, full?.local ?? "", free?.local ?? "", free?.used ?? 0));
+      pinAnimations();
       await settled();
       await invoke("parity_capture", { name: `${theme}-8-notif-${suffix}` });
     }

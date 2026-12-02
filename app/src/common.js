@@ -222,5 +222,18 @@ export function freezeAnimations() {
   document.head.appendChild(st);
 }
 
+/**
+ * Pins every running CSS animation at the same instant (0.3 s in, through the frozen delay): the parity bench
+ * renders the mockup the same way (tools/parity/run.mjs), so a spinner or a pop-in is drawn alike on both sides
+ * whenever its element was created.
+ */
+export function pinAnimations() {
+  for (const a of document.getAnimations()) {
+    if (!("animationName" in a)) continue;
+    a.pause();
+    a.currentTime = 0;
+  }
+}
+
 /** Two animation frames: the layout and the paint of the last change are done. */
 export const settled = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))));
