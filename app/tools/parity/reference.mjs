@@ -57,6 +57,19 @@ const browser = await (engineName === "webkit" ? webkit : chromium).launch();
 // 1. The shots, as the validated mockup shots were made.
 let page = await open(browser);
 await page.addStyleTag({ content: "*{animation-play-state:paused!important;animation-delay:-0.3s!important}" });
+// A real window starts at a whole pixel; a shot of the mockup page may not (its place depends on the text around it),
+// and WebKit and Chromium snap glyph baselines to device pixels on their own, so the same text can land one device
+// pixel apart. Each shot is moved by its fraction of a pixel (relative offset, layout untouched) to a whole pixel.
+const moved = await page.$$eval("[data-shot]", els => els.map(el => {
+  const r = el.getBoundingClientRect();
+  const x = r.left + scrollX, y = r.top + scrollY;
+  const dx = Math.round(x) - x, dy = Math.round(y) - y;
+  if (getComputedStyle(el).position === "static") el.style.position = "relative";
+  el.style.left = `${(parseFloat(getComputedStyle(el).left) || 0) + dx}px`;
+  el.style.top = `${(parseFloat(getComputedStyle(el).top) || 0) + dy}px`;
+  return dx || dy ? `${el.getAttribute("data-shot")} ${dx.toFixed(3)},${dy.toFixed(3)}` : null;
+}).filter(Boolean));
+console.log(`shots moved to a whole pixel: ${moved.length ? moved.join("; ") : "none"}`);
 const shots = await page.$$("[data-shot]");
 for (const el of shots) {
   const name = await el.getAttribute("data-shot");
