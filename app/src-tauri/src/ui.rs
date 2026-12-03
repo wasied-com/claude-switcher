@@ -190,11 +190,11 @@ pub enum BlurAction {
 
 /// `open`: the popover is on screen; `opening`: an opening waits for its page (or for its webview to resume).
 ///
-/// Only the popover on screen closes when its window loses the focus. While an opening waits, the window (hidden on
-/// Windows, transparent on macOS) can lose a focus the person never gave it: WebView2 takes the focus when it is
-/// created (`MoveFocus`) and loses it to the window in front (the taskbar after a click on the icon, a game, a
-/// browser). Up to 0.1.10 that loss called the opening off: the click was lost, and the next one, within
-/// `REOPEN_GUARD`, too.
+/// Only the popover on screen closes when its window loses the focus. While an opening waits, its window (hidden on
+/// Windows, transparent on macOS) can report a focus loss the person did not cause: WebView2 is created with the
+/// focus (wry calls `MoveFocus`) while another window is in front. Up to 0.1.10 that loss called the opening off:
+/// measured on Windows (CI, real clicks on the icon, tools/measure/tray-click-win.ps1), every click that had to build
+/// the webview opened nothing, and a second click was needed.
 pub fn blur_action(open: bool, opening: bool) -> BlurAction {
     match (open, opening) {
         (true, _) => BlurAction::Close,
