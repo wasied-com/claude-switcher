@@ -52,7 +52,8 @@
 //! 2. close the app (polite request, forced after `graceful_timeout`), wait for
 //!    ALL its processes (`AppWontClose` otherwise);
 //! 3. copy the CURRENT session to the vault (tokens rotate: the copy is taken
-//!    at every departure, never reused stale);
+//!    at every departure, never reused stale; a failure is reported in
+//!    [`SwitchReport::save_error`] and [`SwitchEvent::SaveFailed`], it never stops the switch);
 //! 4. put the target in place: merge the 3 keys, swap the cookie database
 //!    (a stale cookie journal is removed first);
 //! 5. relaunch the app;
@@ -66,8 +67,11 @@
 //!
 //! [`Switcher::login`] handles an account without a usable copy: it copies the current session, removes the account
 //! (never "Se déconnecter"), relaunches Claude on its sign-in screen, has a [`LoginUi`] type the address and the code
-//! (the code comes from a [`CodeSource`], requested BEFORE the mail), verifies, copies the new session and relaunches.
-//! Any failure rolls back to the session of before.
+//! (the code comes from a [`CodeSource`], requested BEFORE the mail) and verifies. Any failure rolls back to the
+//! session of before. After a confirmed sign-in Claude is left running: it is NOT closed or relaunched (the person is
+//! already using it). `login` only waits, invisibly, for Chromium to write the new session to its cookie file, and
+//! makes sure `lastKnownAccountUuid` names the account. The vault copy of the new account is taken at the next
+//! departure from it (step 3 of the switch protocol, app closed), like for any other account.
 //!
 //! Never coded, on purpose: "Se déconnecter" (sign out).
 

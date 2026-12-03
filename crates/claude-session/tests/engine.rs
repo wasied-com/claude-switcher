@@ -410,3 +410,42 @@ fn a_profile_without_session_switches_and_rolls_back_to_logged_out() {
     assert_eq!(cfg, serde_json::json!({"locale": "fr-FR"}));
     assert!(!env.profile.cookies.exists());
 }
+
+#[test]
+fn a_failed_copy_of_the_departing_session_is_reported_and_does_not_stop_the_switch() {
+    // The person must always be able to leave: a departure copy that cannot be written (here the vault slot of A is
+    // blocked by a folder) is traced in the events and the report, the switch goes on to B.
+    for layout in [Layout::Windows, Layout::Mac] {
+        let env = setup(layout);
+        let slot = env.vault().dir().join(format!("{UUID_A}.bin"));
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("blocker"), b"x").unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let opts = fast_opts().on_event(move |e| sink.lock().unwrap().push(e.clone()));
+
+        let report = env.switcher.switch_to(uuid(UUID_B), &opts).unwrap();
+
+        assert_eq!(report.outcome, SwitchOutcome::Switched);
+        assert!(!report.saved_previous);
+        assert!(report.save_error.is_some(), "the failure is reported");
+        assert_eq!(env.config_json()["lastKnownAccountUuid"], uuid(UUID_B).to_string());
+        assert!(env.app.running());
+        let ev = events.lock().unwrap();
+        assert!(ev.iter().any(|e| matches!(e, SwitchEvent::SaveFailed { .. })));
+        assert_eq!(ev.last(), Some(&SwitchEvent::Done));
+    }
+}
+
+#[test]
+fn a_departure_with_nothing_to_copy_is_not_a_failure() {
+    let env = Env::new(Layout::Windows);
+    std::fs::write(&env.profile.config, r#"{"locale":"fr-FR"}"#).unwrap();
+    env.vault()
+        .store(&env.snapshot(UUID_B, "B", false, false, 1_700_000_000))
+        .unwrap();
+    env.app.set_running(true);
+    let report = env.switcher.switch_to(uuid(UUID_B), &fast_opts()).unwrap();
+    assert!(!report.saved_previous);
+    assert_eq!(report.save_error, None);
+}

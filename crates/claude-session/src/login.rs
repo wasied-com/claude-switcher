@@ -3,6 +3,10 @@
 //! The machine drives the sign-in screen of Claude Desktop through two small ports, so it is tested without the
 //! app: [`LoginUi`] (types the address and the code in the app) and [`CodeSource`] (asks the backend for the
 //! sign-in code). See [`Switcher::login`] for the steps and the rollback.
+//!
+//! A successful sign-in leaves Claude running and usable, exactly where the sign-in left it: the app is NOT closed or
+//! relaunched afterwards (the person may already be typing in it). The session of the new account reaches the vault
+//! at the next departure from it, which every switch does with the app closed (`switch_to`, step 3).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -110,13 +114,12 @@ pub enum LoginEvent {
     Verifying {
         elapsed_secs: u64,
     },
-    /// Signed in: waiting for Claude to write the new session to its cookie file (Chromium only flushes its
-    /// cookies about every 30 s; closing earlier loses the session). Seconds since the sign-in was confirmed.
+    /// Signed in: waiting (invisibly, Claude keeps running) for Claude to write the new session to its cookie file
+    /// (Chromium only flushes its cookies about every 30 s; a close before that loses the session at the next
+    /// departure). Seconds since the sign-in was confirmed.
     FlushingCookies {
         elapsed_secs: u64,
     },
-    /// Signed in: Claude is closed once to copy the new session, then relaunched.
-    SavingSession,
     RollingBack,
     RolledBack,
     Done,
@@ -236,7 +239,8 @@ pub struct LoginReport {
 }
 
 /// Errors of [`Switcher::login`]. Everything after the profile was touched carries the rollback outcome: the
-/// session of before is back (and Claude relaunched on it), or the error says it could not be.
+/// session of before is back (and Claude relaunched on it), or the error says it could not be. Once the sign-in is
+/// confirmed nothing can fail any more: Claude is left running as it is.
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
     /// Another switch or sign-in is running.
@@ -266,13 +270,6 @@ pub enum LoginError {
         reason: VerifyFailure,
         rollback: RollbackOutcome,
     },
-    /// Signed in, but after the restart Claude is back on its sign-in screen (the new session was not saved): the
-    /// copy was discarded and the previous session is back.
-    #[error("the new session was lost at the restart (rollback: {rollback:?})")]
-    NotPersisted { rollback: RollbackOutcome },
-    /// Signed in and copied, but Claude did not come back up.
-    #[error("signed in but the Claude app did not reopen: {0}")]
-    NotReopened(String),
     /// The rollback itself failed: the previous session is in the vault.
     #[error("sign-in failed ({cause}) and the rollback failed too: {rollback_error}")]
     RollbackFailed {
@@ -304,10 +301,14 @@ impl Switcher {
     ///    ([`LoginUi::submit_email`]);
     /// 4. poll for the code (up to `code_timeout`), type it ([`LoginUi::submit_code`]);
     /// 5. verify (`lastKnownAccountUuid` is the target, the journal says "account active and logged in", no 401);
-    /// 6. wait until Claude has written the new session to its cookie file (it flushes every ~30 s), close the app
-    ///    once more, copy the new session to the vault, relaunch;
-    /// 7. check after the relaunch that Claude did not fall back on its sign-in screen (else the copy is discarded);
-    /// 8. any failure before the end rolls back: close, restore the session of step 1, relaunch.
+    /// 6. wait, with the app running and untouched, until Claude has written the new session to its cookie file (it
+    ///    flushes every ~30 s), make sure `lastKnownAccountUuid` names the target, and end. Claude is NOT closed nor
+    ///    relaunched: the person is already using it (measured 2026-12-03: a restart 60 s after the sign-in cut
+    ///    them off mid-sentence);
+    /// 7. any failure before step 6 rolls back: close, restore the session of step 1, relaunch.
+    ///
+    /// The vault gets no copy of the new account here: its session is copied at the next departure from it (the
+    /// first thing `switch_to` does, with the app closed), which is why step 6 writes the uuid the departure reads.
     pub fn login(
         &self,
         target: Uuid,
@@ -450,49 +451,15 @@ impl Switcher {
             }));
         }
 
-        // 6. Chromium writes its cookies to disk about every 30 s: closing before the session cookie is in the file
-        // loses the session (measured: pcportable, killed 27 s after the cookie was set).
+        // 6. Chromium writes its cookies to disk about every 30 s: the departure copy (next switch) reads that file
+        // with the app closed, and a kill before the flush loses the session (measured: pcportable, killed 27 s after
+        // the cookie was set). Waiting costs nothing the person can see: the app is left alone.
         self.wait_cookie_flush(opts, std::time::SystemTime::now());
 
-        // copy the new session (tokens rotate: the copy is taken with the app closed), relaunch
-        opts.emit(LoginEvent::SavingSession);
-        if let Err(_e) = close(self) {
-            return Err(
-                self.login_fail(&pre, true, &sw, "the app would not close".into(), |_| {
-                    LoginError::AppWontClose
-                }),
-            );
-        }
-        // The app may not have written the account uuid yet (see verify_login): the sign-in was proven, write it.
-        let p = self.vault().profile();
-        if let Ok(keys) = p.account_keys()
-            && keys.uuid().is_none()
-        {
-            let _ = config::merge_account_keys(&p.config, &keys.with_uuid(target));
-        }
-        if let Err(e) = self.vault().save_current_closed() {
-            let msg = e.to_string();
-            return Err(
-                self.login_fail(&pre, true, &sw, msg, |rollback| LoginError::Session {
-                    source: e,
-                    rollback,
-                }),
-            );
-        }
-        let relaunched_at = journal::local_now_secs();
-        if let Err(e) = self.vault().app().launch() {
-            return Err(LoginError::NotReopened(e.to_string()));
-        }
-
-        // 7. the proof that matters: the app, restarted from the saved profile, is still signed in
-        if !self.verify_relaunch(target, relaunched_at, opts) {
-            let _ = self.vault().remove(target);
-            return Err(
-                self.login_fail(&pre, true, &sw, "session lost at restart".into(), |rollback| {
-                    LoginError::NotPersisted { rollback }
-                }),
-            );
-        }
+        // The app may not have written the account uuid yet (see verify_login) and the departure copy is keyed by
+        // it: the sign-in was proven, write it (atomic merge of the three keys, same as the app's own writes).
+        // Best effort: the app writes it by itself in the normal case.
+        self.write_missing_uuid(target);
         opts.emit(LoginEvent::Done);
         Ok(LoginReport {
             target,
@@ -525,32 +492,14 @@ impl Switcher {
         }
     }
 
-    /// After the final relaunch: true once the app is running on `target` and says it is logged in; false when it
-    /// fell back on its sign-in screen, or gave no proof within `verify_timeout`.
-    fn verify_relaunch(
-        &self,
-        target: Uuid,
-        since: chrono::NaiveDateTime,
-        opts: &LoginOptions,
-    ) -> bool {
-        let start = Instant::now();
-        loop {
-            let running = self.running();
-            let uuid = self.vault().profile().try_current_account().ok().flatten();
-            // The uuid was written before the copy (see the save step): the relaunch must show it.
-            let scan = journal::scan(self.vault().profile(), since);
-            if running && uuid == Some(target) && scan.logged_in {
-                return true;
-            }
-            if (scan.signed_out && start.elapsed() >= Duration::from_secs(20))
-                || (running && uuid.is_none())
-            {
-                return false;
-            }
-            if start.elapsed() >= opts.verify_timeout {
-                return false;
-            }
-            std::thread::sleep(opts.poll_interval);
+    /// Writes `lastKnownAccountUuid` when the app has not (yet): the sign-in of `target` was proven by the journal.
+    /// The app keeps running; only that key is added, atomically, the rest of `config.json` is kept as it is.
+    fn write_missing_uuid(&self, target: Uuid) {
+        let p = self.vault().profile();
+        if let Ok(keys) = p.account_keys()
+            && keys.uuid().is_none()
+        {
+            let _ = config::merge_account_keys(&p.config, &keys.with_uuid(target));
         }
     }
 

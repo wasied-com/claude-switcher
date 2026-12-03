@@ -14,7 +14,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use claude_session::{
-    CodeError, CodeSource, LoginError, LoginEvent, LoginOptions, LoginUi, SwitchOptions, Switcher, UiError, Vault,
+    CodeError, CodeSource, LoginError, LoginEvent, LoginOptions, LoginUi, SwitchEvent, SwitchOptions, Switcher, UiError,
+    Vault,
 };
 use uuid::Uuid;
 
@@ -23,9 +24,10 @@ use crate::model::Account;
 /// Where a switch is, for the popover.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// Claude is closing, the target session is being set, Claude restarts.
+    /// Claude is closing, the target session is being set, Claude restarts (a switch to a saved session).
     Restarting,
-    /// First sign-in of this account on this computer (no saved session yet): about a minute.
+    /// First sign-in of this account on this computer (no saved session yet): about a minute. Claude is left
+    /// running afterwards, without any restart.
     FirstLogin { left_secs: u32, percent: u8 },
 }
 
@@ -136,7 +138,8 @@ impl Engine for FakeEngine {
         codes: &dyn CodeSource,
         progress: &dyn Fn(Progress),
     ) -> Result<(), SwitchError> {
-        if !self.has_session(&target.id) {
+        let first_login = !self.has_session(&target.id);
+        if first_login {
             const STEPS: u32 = 8;
             for i in 0..STEPS {
                 progress(Progress::FirstLogin {
@@ -148,8 +151,11 @@ impl Engine for FakeEngine {
             let request = codes.request().map_err(|e| code_error(&e))?;
             codes.poll(&request).map_err(|e| code_error(&e))?;
         }
-        progress(Progress::Restarting);
-        std::thread::sleep(Duration::from_millis(1700));
+        // A first sign-in leaves Claude running: only a switch from a saved session restarts it.
+        if !first_login {
+            progress(Progress::Restarting);
+            std::thread::sleep(Duration::from_millis(1700));
+        }
         if std::env::var("CLAUDE_SWITCHER_FAKE_FAIL").as_deref() == Ok("1") {
             return Err(SwitchError::ClaudeDidNotReopen);
         }
@@ -202,8 +208,7 @@ impl FirstLoginMeter {
             LoginEvent::WaitingForCode { .. } => 45,
             LoginEvent::EnteringCode => 65,
             LoginEvent::Verifying { .. } => 78,
-            LoginEvent::FlushingCookies { .. } => 85,
-            LoginEvent::SavingSession => 92,
+            LoginEvent::FlushingCookies { .. } => 90,
             LoginEvent::Done => 100,
             LoginEvent::RollingBack | LoginEvent::RolledBack => {
                 self.rolling_back = true;
@@ -257,8 +262,6 @@ fn login_error(e: &LoginError) -> SwitchError {
         LoginError::Code { error, .. } => code_error(error),
         LoginError::NoCode { .. } => SwitchError::NoSignInCode,
         LoginError::VerifyFailed { .. } => SwitchError::SignInNotConfirmed,
-        LoginError::NotReopened(_) => SwitchError::ClaudeDidNotReopen,
-        LoginError::NotPersisted { .. } => SwitchError::SignInNotConfirmed,
         LoginError::RollbackFailed { .. } => SwitchError::Other("Retour arrière impossible".into()),
         LoginError::Session { .. } => SwitchError::Other("Erreur de session".into()),
     }
@@ -310,7 +313,11 @@ impl SessionEngine {
         // (borrowed, not `Send`) is only called on this thread.
         let (tx, rx) = mpsc::channel::<()>();
         let events = Mutex::new(tx);
-        let opts = SwitchOptions::default().on_event(move |_| {
+        let opts = SwitchOptions::default().on_event(move |e| {
+            // The copy of the departing session may fail without stopping the switch: say so in the app's journal.
+            if let SwitchEvent::SaveFailed { reason } = e {
+                eprintln!("switch: the copy of the departing session failed (the switch goes on): {reason}");
+            }
             if let Ok(tx) = events.lock() {
                 let _ = tx.send(());
             }
@@ -551,8 +558,8 @@ mod tests {
         // a step never moves the bar back, and the last one fills it
         m.on_event(&LoginEvent::Preparing);
         assert_eq!(shown(&mut m, 200), None);
-        m.on_event(&LoginEvent::SavingSession);
-        assert_eq!(shown(&mut m, 201), Some((3, 92)));
+        m.on_event(&LoginEvent::FlushingCookies { elapsed_secs: 3 });
+        assert_eq!(shown(&mut m, 201), None, "the bar already creeps past this step");
         m.on_event(&LoginEvent::Done);
         assert_eq!(shown(&mut m, 201), Some((3, 100)));
     }
@@ -609,10 +616,6 @@ mod tests {
             })
             .message(),
             "Accès refusé par le serveur"
-        );
-        assert_eq!(
-            login_error(&LoginError::NotReopened("x".into())).message(),
-            "Claude ne s’est pas rouvert"
         );
         assert_eq!(
             login_error(&LoginError::VerifyFailed {

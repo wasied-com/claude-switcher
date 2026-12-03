@@ -26,6 +26,11 @@ pub enum SwitchEvent {
         forced: bool,
     },
     SavingCurrent,
+    /// The copy of the departing session failed (the text says why): the switch goes on, the previous account only
+    /// keeps its older copy (or none: signing in to it again will be needed).
+    SaveFailed {
+        reason: String,
+    },
     ApplyingTarget,
     LaunchingApp,
     /// Seconds since the launch.
@@ -131,6 +136,8 @@ pub struct SwitchReport {
     pub forced_kill: bool,
     /// The previous session was copied to the vault.
     pub saved_previous: bool,
+    /// Why the copy of the previous session failed (the switch went on anyway), when it did.
+    pub save_error: Option<String>,
     pub elapsed: Duration,
 }
 
@@ -342,7 +349,8 @@ impl Switcher {
     /// Switches the Claude app to `target`. The 7 steps:
     /// 1. a vault copy of the target must exist (else `NoSnapshot`: run the automatic login);
     /// 2. close the app (polite, then forced) and wait for ALL its processes;
-    /// 3. copy the CURRENT session to the vault (tokens rotate, never reuse a stale copy);
+    /// 3. copy the CURRENT session to the vault (tokens rotate, never reuse a stale copy); this is also the copy of an
+    ///    account just signed in by [`Switcher::login`], which leaves none; a failure is reported, never fatal;
     /// 4. put the target in place: merge the 3 keys of `config.json`, swap the cookie database;
     /// 5. relaunch the app;
     /// 6. verify: `lastKnownAccountUuid` is the target, the newest journal says
@@ -358,17 +366,18 @@ impl Switcher {
         opts.emit(SwitchEvent::Started { target });
         let profile = self.vault.profile();
         let previous = profile.current_account();
-        let report = |outcome, forced_kill, saved_previous| SwitchReport {
+        let report = |outcome, forced_kill, saved_previous, save_error| SwitchReport {
             target,
             previous,
             outcome,
             forced_kill,
             saved_previous,
+            save_error,
             elapsed: started.elapsed(),
         };
         if previous == Some(target) {
             opts.emit(SwitchEvent::Done);
-            return Ok(report(SwitchOutcome::AlreadyActive, false, false));
+            return Ok(report(SwitchOutcome::AlreadyActive, false, false, None));
         }
 
         // 1. the target copy
@@ -402,17 +411,19 @@ impl Switcher {
 
         // 3. save the current session
         opts.emit(SwitchEvent::SavingCurrent);
+        // A failure here never keeps the person from leaving (it is reported, not raised): the account they leave
+        // keeps its older copy, or has none and will need a sign-in when they come back.
+        let mut save_error = None;
         let saved_previous = match self.vault.save_current_closed() {
             Ok(_) => true,
             Err(SessionError::NoSession) => false,
             Err(e) => {
-                let msg = e.to_string();
-                return Err(
-                    self.fail_with(&pre, false, opts, msg, |rb| SwitchError::Session {
-                        source: e,
-                        rollback: rb,
-                    }),
-                );
+                let reason = e.to_string();
+                opts.emit(SwitchEvent::SaveFailed {
+                    reason: reason.clone(),
+                });
+                save_error = Some(reason);
+                false
             }
         };
 
@@ -455,7 +466,7 @@ impl Switcher {
             Ok(()) => {
                 opts.emit(SwitchEvent::Verified);
                 opts.emit(SwitchEvent::Done);
-                Ok(report(SwitchOutcome::Switched, forced, saved_previous))
+                Ok(report(SwitchOutcome::Switched, forced, saved_previous, save_error))
             }
             Err(VerifyOutcome::Dead) => {
                 Err(

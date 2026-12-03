@@ -286,16 +286,17 @@ fn first_login_happy_path_on_both_layouts() {
             std::fs::read(r.env.registry_path()).unwrap(),
             registry_before
         );
-        // both copies are in the vault: A (departure) and B (new, taken with the app closed)
-        assert!(r.env.vault().has(uuid(UUID_A)) && r.env.vault().has(uuid(UUID_B)));
-        let b = r.env.vault().load(uuid(UUID_B)).unwrap();
-        assert_eq!(b.cookies, cookie_bytes("NEW"));
-        assert_eq!(b.account, uuid(UUID_B));
-        // launches: sign-in screen, then the final relaunch
-        assert_eq!(r.env.app.launches(), 2);
+        // the departing account's copy is in the vault; the new account's copy comes at ITS departure, not now
+        assert!(r.env.vault().has(uuid(UUID_A)));
+        assert!(!r.env.vault().has(uuid(UUID_B)));
+        // the app was closed once (to remove the old account) and launched once (the sign-in screen): after the
+        // sign-in it is left alone, running
+        assert_eq!(r.env.app.launches(), 1);
+        assert_eq!(r.env.app.close_requests(), 1);
+        assert_eq!(r.env.app.kills(), 0);
         assert!(r.env.app.running());
         let ev = events.lock().unwrap();
-        assert!(ev.contains(&LoginEvent::LaunchingApp) && ev.contains(&LoginEvent::SavingSession));
+        assert!(ev.contains(&LoginEvent::LaunchingApp));
         assert!(
             ev.iter()
                 .any(|e| matches!(e, LoginEvent::WaitingForCode { .. }))
@@ -493,7 +494,9 @@ fn a_profile_without_a_session_signs_in_without_a_departure_copy() {
         .login(uuid(UUID_B), EMAIL, &ui, &codes, &fast())
         .unwrap();
     assert!(!report.saved_previous && report.previous.is_none());
-    assert!(env.vault().has(uuid(UUID_B)));
+    assert_eq!(env.config_json()["lastKnownAccountUuid"], json!(UUID_B));
+    assert!(env.app.running());
+    assert_eq!(env.app.close_requests(), 1, "Claude is left running");
 }
 
 #[test]
@@ -535,6 +538,17 @@ fn the_app_is_not_closed_before_chromium_flushed_the_session_cookie() {
         .switcher
         .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &opts)
         .unwrap();
+    assert_eq!(
+        std::fs::read(&r.env.profile.cookies).unwrap(),
+        cookie_bytes("NEW"),
+        "the cookie file holds the flushed session when the sign-in ends"
+    );
+    assert_eq!(r.env.app.close_requests(), 1, "the wait never closes the app");
+    // the departure copy of the next switch therefore holds the session
+    r.env
+        .switcher
+        .switch_to(uuid(UUID_A), &fast_opts())
+        .unwrap();
     let b = r.env.vault().load(uuid(UUID_B)).unwrap();
     assert_eq!(b.cookies, cookie_bytes("NEW"), "the copy holds the flushed session");
     assert!(
@@ -567,33 +581,6 @@ fn an_unreadable_cookie_file_rewritten_after_the_confirmation_ends_the_wait() {
 }
 
 #[test]
-fn a_session_lost_at_the_restart_is_an_error_and_the_old_session_is_back() {
-    let r = rig(Layout::Windows, 0, OnCode::SignIn);
-    // launch 0: sign-in screen, launch 1: the final relaunch drops the session, launch 2: the rollback
-    r.env.app.scenarios(vec![
-        Scenario::NoJournal,
-        Scenario::DropSession,
-        Scenario::Healthy,
-    ]);
-    let err = r
-        .env
-        .switcher
-        .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
-        .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            LoginError::NotPersisted {
-                rollback: RollbackOutcome::Done
-            }
-        ),
-        "{err:?}"
-    );
-    assert!(!r.env.vault().has(uuid(UUID_B)), "the dead copy is discarded");
-    assert_profile_is_a(&r.env);
-}
-
-#[test]
 fn a_sign_in_without_tokens_yet_is_confirmed_by_the_journal_and_copied() {
     for layout in [Layout::Windows, Layout::Mac] {
         let r = rig(layout, 1, OnCode::SignInWithoutTokens);
@@ -607,10 +594,16 @@ fn a_sign_in_without_tokens_yet_is_confirmed_by_the_journal_and_copied() {
         assert_eq!(cfg["lastKnownAccountUuid"], json!(UUID_B));
         // the departing account's tokens are not left behind on the new session
         assert!(cfg.get("oauth:tokenCacheV2").is_none() && cfg.get("oauth:tokenCache").is_none());
+        assert!(r.env.app.running());
+        assert_eq!(r.env.app.close_requests(), 1, "Claude is left running");
+        // leaving B copies its session (cookie only, no token yet)
+        r.env
+            .switcher
+            .switch_to(uuid(UUID_A), &fast_opts())
+            .unwrap();
         let b = r.env.vault().load(uuid(UUID_B)).unwrap();
         assert_eq!(b.cookies, cookie_bytes("NEW"));
         assert!(!b.keys.has_tokens());
-        assert!(r.env.app.running());
     }
 }
 
@@ -622,10 +615,89 @@ fn a_sign_in_the_app_has_not_written_in_config_yet_is_proven_by_the_journal() {
             .switcher
             .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
             .expect("the journal names the target: the sign-in is valid");
-        // the uuid is written for the app and the copy
+        // the uuid is written for the app and for the departure copy, with Claude left running
         assert_eq!(r.env.config_json()["lastKnownAccountUuid"], json!(UUID_B));
+        assert!(r.env.app.running());
+        assert_eq!(r.env.app.close_requests(), 1, "Claude is left running");
+        r.env
+            .switcher
+            .switch_to(uuid(UUID_A), &fast_opts())
+            .unwrap();
         let b = r.env.vault().load(uuid(UUID_B)).unwrap();
         assert_eq!(b.account, uuid(UUID_B));
+        assert!(r.env.vault().has(uuid(UUID_B)));
+    }
+}
+
+#[test]
+fn a_first_login_leaves_claude_running_and_open_to_use() {
+    // Defect measured on wasiedpc (0.1.9, 2026-12-03): 60 s after the sign-in the app was closed and relaunched to
+    // copy the new session, cutting the person off while they were typing. Nothing may close or relaunch the app
+    // after the sign-in is confirmed.
+    for layout in [Layout::Windows, Layout::Mac] {
+        let r = rig(layout, 0, OnCode::SignIn);
+        let closes = Arc::new(Mutex::new(Vec::new()));
+        let seen = closes.clone();
+        let app = r.env.app.clone();
+        let opts = fast().on_event(move |e| {
+            // the number of close requests at each step
+            seen.lock().unwrap().push((e.clone(), app.close_requests(), app.launches()));
+        });
+        r.env
+            .switcher
+            .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &opts)
+            .unwrap();
         assert!(r.env.app.running());
+        assert_eq!(r.env.app.close_requests(), 1, "closed once, to take the old account away");
+        assert_eq!(r.env.app.kills(), 0);
+        assert_eq!(r.env.app.launches(), 1, "launched once, on the sign-in screen");
+        // from the moment the code is typed to the end, the counts do not move
+        let trace = closes.lock().unwrap();
+        let typed = trace
+            .iter()
+            .position(|(e, _, _)| *e == LoginEvent::EnteringCode)
+            .unwrap();
+        assert!(trace[typed..].iter().all(|(_, c, l)| (*c, *l) == (1, 1)), "{trace:?}");
+    }
+}
+
+#[test]
+fn the_next_switch_copies_the_session_of_the_account_signed_in_by_code() {
+    // The vault only receives the new account's copy at the next departure: that path must cover an account that
+    // has no copy yet, and the copy must be good enough to come back to.
+    for (layout, on_code) in [
+        (Layout::Windows, OnCode::SignIn),
+        (Layout::Mac, OnCode::SignIn),
+        (Layout::Windows, OnCode::SignInWithoutTokens),
+        (Layout::Windows, OnCode::SignInWithoutUuid),
+    ] {
+        let r = rig(layout, 0, on_code);
+        r.env
+            .switcher
+            .login(uuid(UUID_B), EMAIL, &r.ui, &r.codes, &fast())
+            .unwrap();
+        assert!(!r.env.vault().has(uuid(UUID_B)), "no copy before the departure");
+
+        // leave B for A (whose copy the sign-in made): B's session is copied
+        let report = r.env.switcher.switch_to(uuid(UUID_A), &fast_opts()).unwrap();
+        assert!(report.saved_previous, "the departure copied the session of B");
+        assert_eq!(report.save_error, None);
+        let b = r.env.vault().load(uuid(UUID_B)).unwrap();
+        assert_eq!(b.account, uuid(UUID_B));
+        assert_eq!(b.cookies, cookie_bytes("NEW"));
+        assert_eq!(
+            b.keys.has_tokens(),
+            on_code != OnCode::SignInWithoutTokens && on_code != OnCode::SignInWithoutUuid
+        );
+        assert_eq!(r.env.config_json()["lastKnownAccountUuid"], json!(UUID_A));
+
+        // and the way back to B works from that copy, without any code
+        let back = r.env.switcher.switch_to(uuid(UUID_B), &fast_opts()).unwrap();
+        assert_eq!(back.previous, Some(uuid(UUID_A)));
+        assert_eq!(r.env.config_json()["lastKnownAccountUuid"], json!(UUID_B));
+        assert_eq!(
+            std::fs::read(&r.env.profile.cookies).unwrap(),
+            cookie_bytes("NEW")
+        );
     }
 }
