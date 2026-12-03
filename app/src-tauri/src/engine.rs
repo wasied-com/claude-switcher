@@ -14,8 +14,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use claude_session::{
-    CodeError, CodeSource, LoginError, LoginEvent, LoginOptions, LoginUi, SwitchEvent, SwitchOptions, Switcher, UiError,
-    Vault,
+    CodeError, CodeSource, LoginError, LoginEvent, LoginOptions, LoginUi, SwitchEvent, SwitchOptions, Switcher,
+    UiError, Vault,
 };
 use uuid::Uuid;
 
