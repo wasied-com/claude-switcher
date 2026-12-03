@@ -99,8 +99,9 @@ function Focus-Standin { [TrayBench]::Click($standinPoint[0], $standinPoint[1]) 
 
 $env:CLAUDE_SWITCHER_NO_UPDATE = "1"
 $env:CLAUDE_SWITCHER_POPOVER_KEEP = $Keep
-$app = Start-Process $exe -PassThru
-Say "app pid $($app.Id), keep=$Keep"
+# Not `$app`: PowerShell names are case-insensitive, that would be the [string] parameter `-App`.
+$proc = Start-Process $exe -PassThru
+Say "app pid $($proc.Id), keep=$Keep"
 Start-Sleep -Seconds 4
 
 $ae = [System.Windows.Automation.AutomationElement]
@@ -134,7 +135,7 @@ if (-not $icon) {
   # Still hidden: clicked from the overflow flyout each time, as a person with a hidden icon does.
   $chevron = Find-Button "*idden*"
   if (-not $chevron) { $chevron = Find-Button "*hevron*" }
-  if (-not $chevron) { Stop-Process -Id $app.Id -Force; Stop-Process -Id $standin.Id -Force; throw "tray icon not found" }
+  if (-not $chevron) { Stop-Process -Id $proc.Id -Force; Stop-Process -Id $standin.Id -Force; throw "tray icon not found" }
   $viaOverflow = $true
   Say "the icon is in the overflow area"
 }
@@ -157,7 +158,7 @@ function Click-Icon {
 
 function Wait-Popover([bool]$visible, [Diagnostics.Stopwatch]$sw, [int]$limitMs) {
   while ($sw.ElapsedMilliseconds -lt $limitMs) {
-    $on = [TrayBench]::Visible([uint32]$app.Id, $Title) -ne [IntPtr]::Zero
+    $on = [TrayBench]::Visible([uint32]$proc.Id, $Title) -ne [IntPtr]::Zero
     if ($on -eq $visible) { return [math]::Round($sw.Elapsed.TotalMilliseconds, 1) }
     Start-Sleep -Milliseconds 5
   }
@@ -180,14 +181,17 @@ foreach ($gap in $Gaps) {
     $run.secondShownMs = Wait-Popover $true $sw 10000
   }
   Start-Sleep -Milliseconds 1500
-  if ([TrayBench]::Visible([uint32]$app.Id, $Title) -ne [IntPtr]::Zero) {
+  if ([TrayBench]::Visible([uint32]$proc.Id, $Title) -ne [IntPtr]::Zero) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Focus-Standin
     $run.closedMs = Wait-Popover $false $sw 3000
   }
-  Say ("run $i : shown {0} ms, closed by a click elsewhere {1} ms" -f $run.shownMs, $run.closedMs)
+  Say ("run $i : shown {0} ms (second click {1} ms), closed by a click elsewhere {2} ms" -f $run.shownMs, $run.secondShownMs, $run.closedMs)
   $runs += [pscustomobject]$run
 }
+
+Write-Host "history:"
+if (Test-Path $historyFile) { Get-Content $historyFile | Write-Host }
 
 # Idle cost after the last closing: the app and every process under it (the WebView2 browser and its children).
 function Tree([int]$root) {
@@ -209,11 +213,11 @@ function Sample([int[]]$ids) {
 }
 Say "idle: settle $Settle s, then $IdleSeconds s"
 Start-Sleep -Seconds $Settle
-$ids = Tree $app.Id
+$ids = Tree $proc.Id
 $a = Sample $ids
 $t0 = Get-Date
 Start-Sleep -Seconds $IdleSeconds
-$b = Sample (Tree $app.Id)
+$b = Sample (Tree $proc.Id)
 $wall = ((Get-Date) - $t0).TotalSeconds
 $procs = @()
 $cpu = 0.0; $ws = 0; $priv = 0
@@ -233,7 +237,7 @@ $idle = [ordered]@{
 
 $history = @()
 if (Test-Path $historyFile) { $history = Get-Content $historyFile | ForEach-Object { $_ | ConvertFrom-Json } }
-Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $standin.Id -Force -ErrorAction SilentlyContinue
 
 $lost = @($runs | Where-Object { $_.lost }).Count
@@ -247,8 +251,6 @@ $report | ConvertTo-Json -Depth 8 | Set-Content -Path $Out -Encoding utf8
 $runs | Format-Table -AutoSize | Out-String | Write-Host
 Write-Host ("idle: cpu {0} %, working set {1} MB, private {2} MB, {3} processes" -f $idle.cpuPercent, $idle.workingSetMB, $idle.privateMB, $procs.Count)
 $procs | Format-Table -AutoSize | Out-String | Write-Host
-Write-Host "history:"
-if (Test-Path $historyFile) { Get-Content $historyFile | Write-Host }
 Write-Host ("{0} lost click(s), {1} popover(s) not closed by a click elsewhere" -f $lost, $notClosed)
 if ($Strict -and ($lost -gt 0 -or $notClosed -gt 0)) { exit 1 }
 exit 0
