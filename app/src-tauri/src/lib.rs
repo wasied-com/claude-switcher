@@ -16,6 +16,7 @@ mod cli;
 mod commands;
 mod core;
 mod engine;
+mod history;
 mod icon;
 mod model;
 mod snapshot;
@@ -273,11 +274,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == ui::POPOVER {
                 match event {
-                    WindowEvent::Focused(false) => ui::popover_lost_focus(window.app_handle()),
+                    WindowEvent::Focused(focused) => ui::popover_focus(window.app_handle(), *focused),
                     // Alt+F4 on the popover: it closes like any other way, its webview kept for the next click.
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        ui::hide_popover(window.app_handle());
+                        ui::close_popover(window.app_handle(), ui::Cause::CloseRequested);
                     }
                     _ => {}
                 }

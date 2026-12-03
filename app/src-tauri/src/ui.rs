@@ -2,30 +2,39 @@
 //!
 //! The popover and the notification are transparent windows whose page draws the card and its shadow exactly as the
 //! mockup does (a 28-point margin around the card holds the shadow, and on macOS the beak that points at the icon).
-//! The popover's webview is destroyed one minute after it is hidden, so that the app costs almost nothing at rest; it
-//! is rebuilt on the next click. Rebuilding is on the critical path of a click, so it carries nothing but the page:
-//! the page gets the last known state in its initialisation script (no round trip before the first render), the
-//! refresh from the backend runs beside it, and the window is shown as soon as the page has drawn.
+//!
+//! The popover's webview, once closed: on macOS it is destroyed one minute later, so that the app costs almost nothing
+//! at rest, and rebuilt on the next click; on Windows it is kept but parked a few seconds later (invisible, suspended,
+//! low memory target), and resumed by the next click: rebuilding WebView2 after a rest cost seconds on a busy PC.
+//! Rebuilding is on the critical path of a click, so it carries nothing but the page: the page gets the last known
+//! state in its initialisation script (no round trip before the first render), the refresh from the backend runs
+//! beside it, and the window is shown as soon as the page has drawn.
 //!
 //! On macOS the window is put on screen, still transparent, as soon as it is built: WebKit then loads the page as a
 //! visible one, at full priority (a page loading in a hidden window of a menu bar app is throttled, which the first
 //! click after a rest paid in seconds), and the app is kept out of App Nap from the click to the window on screen.
 //!
+//! Only the popover on screen closes when its window loses the focus: a focus lost while an opening waits for its page
+//! changes nothing (it used to call the opening off, and the click was lost).
+//!
 //! Opening and closing are animated by the page (`popover-open` / `popover-close` events): it grows from the beak on
-//! macOS, slides up from the taskbar on Windows. Each opening is traced (`popover-trace.json` in the data directory):
-//! the delay from the click to the visible window, step by step.
+//! macOS, slides up from the taskbar on Windows. Each opening is traced: the last one in `popover-trace.json`, and
+//! every opening, opening called off (with its cause), closing and release of the webview in the bounded history
+//! `popover-traces.jsonl` (see `history`), both in the data directory.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use serde_json::json;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Rect, Size, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
 use crate::core::{self, Mode};
+use crate::history;
 use crate::model::FullNotice;
 use crate::snapshot;
 
@@ -50,11 +59,14 @@ const EDGE: f64 = 8.0;
 /// Notification windows: the mockup cards (macOS 360 x 62, Windows 364 x 148) plus the margin.
 const TOAST_MAC: (f64, f64) = (416.0, 118.0);
 const TOAST_WIN: (f64, f64) = (420.0, 204.0);
-/// The webview of a hidden popover is freed after this long.
+/// The webview of a hidden popover is freed after this long (macOS).
 const FREE_AFTER: Duration = Duration::from_secs(60);
+/// Windows: the webview of a hidden popover is parked after this long (a click right after a closing finds it awake).
+const PARK_AFTER: Duration = Duration::from_secs(5);
 /// A click on the icon right after the popover closed itself (it lost the focus to that click) must not reopen it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
-/// A page built when the pointer entered the icon is freed after this long without a click.
+/// A page built when the pointer entered the icon is released (freed, or parked on Windows) after this long without a
+/// click.
 const PREWARM_FREE: Duration = Duration::from_secs(20);
 /// The page plays its closing animation (120 ms, started one frame after the event reaches it) before the window is
 /// hidden.
@@ -94,7 +106,8 @@ mod awake {
     }
 }
 
-/// One opening of the popover, step by step (milliseconds since the click), written to `popover-trace.json`.
+/// One opening of the popover, step by step (milliseconds since the click), written to `popover-trace.json` (the last
+/// one) and to the history (`popover-traces.jsonl`).
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Trace {
     /// The webview was built for this opening (it had been freed, or never built).
@@ -104,19 +117,111 @@ pub struct Trace {
     pub steps: Vec<(String, f64)>,
 }
 
+/// Why an opening was called off, or why the popover closed (the history says it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The popover's window lost the focus (a click elsewhere).
+    FocusLost,
+    /// The icon was clicked again, or the keyboard shortcut pressed again.
+    Icon,
+    /// The page asked (Escape, a click beside the card).
+    Page,
+    /// Alt+F4 on the popover.
+    CloseRequested,
+    /// The page had not drawn after `OPENING_LIMIT`.
+    Timeout,
+    /// The webview could not be built.
+    BuildFailed,
+}
+
+impl Cause {
+    fn name(self) -> &'static str {
+        match self {
+            Cause::FocusLost => "focus-lost",
+            Cause::Icon => "icon",
+            Cause::Page => "page",
+            Cause::CloseRequested => "close-requested",
+            Cause::Timeout => "timeout",
+            Cause::BuildFailed => "build-failed",
+        }
+    }
+}
+
+/// What a click on the icon (or the shortcut) does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickAction {
+    Open,
+    Close,
+    /// An opening is under way and its (transparent) window is on screen (macOS): the click calls it off, as a second
+    /// click on a status item closes what the first one opened.
+    CancelOpening,
+    /// An opening is under way and nothing is on screen yet (Windows): the person clicked again because nothing showed
+    /// up; the opening goes on.
+    KeepOpening,
+    /// The popover closed itself an instant ago because this very click took its focus: it stays closed.
+    Ignore,
+}
+
+/// `open`: the popover is on screen; `opening`: an opening waits for its page; `opening_on_screen`: its window is
+/// already on screen (macOS, transparent while the page loads); `just_hidden`: it closed less than `REOPEN_GUARD` ago.
+pub fn click_action(open: bool, opening: bool, opening_on_screen: bool, just_hidden: bool) -> ClickAction {
+    if open {
+        ClickAction::Close
+    } else if opening {
+        if opening_on_screen {
+            ClickAction::CancelOpening
+        } else {
+            ClickAction::KeepOpening
+        }
+    } else if just_hidden {
+        ClickAction::Ignore
+    } else {
+        ClickAction::Open
+    }
+}
+
+/// What a focus loss of the popover's window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlurAction {
+    /// Close the popover (or, when it is not on screen yet, call its opening off).
+    Close,
+    Ignore,
+}
+
+/// `open`: the popover is on screen; `opening`: an opening waits for its page (or for its webview to resume).
+///
+/// Only the popover on screen closes when its window loses the focus. While an opening waits, the window (hidden on
+/// Windows, transparent on macOS) can lose a focus the person never gave it: WebView2 takes the focus when it is
+/// created (`MoveFocus`) and loses it to the window in front (the taskbar after a click on the icon, a game, a
+/// browser). Up to 0.1.10 that loss called the opening off: the click was lost, and the next one, within
+/// `REOPEN_GUARD`, too.
+pub fn blur_action(open: bool, opening: bool) -> BlurAction {
+    match (open, opening) {
+        (true, _) => BlurAction::Close,
+        (false, _) => BlurAction::Ignore,
+    }
+}
+
 #[derive(Default)]
 pub struct Popover {
     /// Where the tray icon was at the last click.
     anchor: Mutex<Option<Rect>>,
     hidden_at: Mutex<Option<Instant>>,
+    /// When the popover went on screen (the history tells how long it stayed open).
+    shown_at: Mutex<Option<Instant>>,
     /// Bumped at each opening and closing: a pending hide or "free the webview" of an older state is dropped.
     generation: AtomicU64,
     /// The page has loaded and drawn (it calls `popover_ready`).
     ready: AtomicBool,
     /// Open as the person sees it (the window stays visible for the closing animation).
     open: AtomicBool,
-    /// An opening waits for the page to draw (a page built ahead, on the pointer entering the icon, waits hidden).
+    /// An opening waits for the page to draw (a page built ahead, on the pointer entering the icon, waits hidden), or
+    /// for a parked webview to resume (Windows).
     want: AtomicBool,
+    /// Windows: the hidden webview is parked (made invisible, suspended, low memory target); an opening resumes it.
+    parked: AtomicBool,
+    /// Windows: a handler watches the processes of the current webview (a failed one frees it).
+    watched: AtomicBool,
     /// Height of the card as the page last reported it (it grows with the list).
     card_h: Mutex<Option<f64>>,
     /// The opening being traced: its click and its steps.
@@ -170,11 +275,19 @@ fn trace_step(app: &AppHandle, name: &str) {
     }
 }
 
-/// Ends the trace (the window is on screen): written next to the other files of the app, one small file.
+/// The opening being traced turns out to be a cold one (its parked webview could not be resumed).
+fn trace_cold(app: &AppHandle) {
+    if let Some((_, t)) = popover_ctl(app).trace.lock().expect("trace lock").as_mut() {
+        t.cold = true;
+    }
+}
+
+/// Ends the trace (the window is on screen): the last opening in its own small file, and a line of the history.
 fn trace_end(app: &AppHandle) {
     let done = popover_ctl(app).trace.lock().expect("trace lock").take();
     let Some((t0, mut t)) = done else { return };
-    t.steps.push(("shown".into(), t0.elapsed().as_secs_f64() * 1000.0));
+    let shown_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    t.steps.push(("shown".into(), shown_ms));
     // Written beside the opening, not on its way (the main thread answers the page first).
     if let (Ok(dir), Ok(text)) = (app.path().app_data_dir(), serde_json::to_string_pretty(&t)) {
         std::thread::spawn(move || {
@@ -182,8 +295,26 @@ fn trace_end(app: &AppHandle) {
             let _ = std::fs::write(dir.join("popover-trace.json"), text);
         });
     }
+    history::record(
+        app,
+        json!({"kind": "shown", "cold": t.cold, "ms": shown_ms, "steps": t.steps}),
+    );
     if let Ok(mut last) = popover_ctl(app).last.lock() {
         *last = Some(t);
+    }
+}
+
+/// Drops the trace of an opening called off; the history keeps it, with the cause.
+fn trace_abort(app: &AppHandle, cause: &str) {
+    let done = popover_ctl(app).trace.lock().expect("trace lock").take();
+    if let Some((t0, t)) = done {
+        history::record(
+            app,
+            json!({
+                "kind": "cancelled", "cause": cause, "cold": t.cold,
+                "ms": t0.elapsed().as_secs_f64() * 1000.0, "steps": t.steps,
+            }),
+        );
     }
 }
 
@@ -304,6 +435,8 @@ fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     };
     let ctl = popover_ctl(app);
     ctl.ready.store(false, Ordering::SeqCst);
+    ctl.parked.store(false, Ordering::SeqCst);
+    ctl.watched.store(false, Ordering::SeqCst);
     let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
     let builder = WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App(url.into()))
         .title("Comptes Claude")
@@ -342,9 +475,22 @@ fn early_show() -> bool {
     cfg!(target_os = "macos") && std::env::var("CLAUDE_SWITCHER_POPOVER_EARLY").as_deref() != Ok("0")
 }
 
+/// Windows: the webview of a closed popover is kept, parked (invisible, suspended, low memory target), instead of being
+/// freed a minute later: rebuilding WebView2 (its processes, then the page) is what a click after a rest paid, seconds
+/// on a busy computer. `CLAUDE_SWITCHER_POPOVER_KEEP=0` frees it as before (and as on macOS, where it is always freed).
+fn keep_webview() -> bool {
+    cfg!(windows) && std::env::var("CLAUDE_SWITCHER_POPOVER_KEEP").as_deref() != Ok("0")
+}
+
+/// The popover's webview is parked (Windows): the state pushed to the page waits for its next opening.
+pub fn is_parked(app: &AppHandle) -> bool {
+    app.try_state::<Popover>()
+        .is_some_and(|ctl| ctl.parked.load(Ordering::SeqCst))
+}
+
 /// The pointer enters the icon: the popover's page is built, hidden, so that the click finds it drawn, or at least
 /// finds WebKit's processes started (their start is most of a cold opening: about 0.1 s right after a closing, 1.5 s on
-/// the CI's Macs after a minute of rest, and seconds on a busy laptop). Freed again after `PREWARM_FREE` without a
+/// the CI's Macs after a minute of rest, and seconds on a busy laptop). Released again after `PREWARM_FREE` without a
 /// click. `CLAUDE_SWITCHER_PREWARM=0` turns it off.
 pub fn prewarm(app: &AppHandle) {
     if std::env::var("CLAUDE_SWITCHER_PREWARM").as_deref() == Ok("0") || matches!(mode(app), Mode::Parity { .. }) {
@@ -364,10 +510,7 @@ pub fn prewarm(app: &AppHandle) {
         if ctl.open.load(Ordering::SeqCst) || ctl.want.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(window) = app.get_webview_window(POPOVER) {
-            ctl.ready.store(false, Ordering::SeqCst);
-            let _ = window.destroy();
-        }
+        release(app, "prewarm-unused");
     });
 }
 
@@ -391,6 +534,7 @@ fn place_and_show(app: &AppHandle, window: &WebviewWindow) -> Option<Placement> 
     let placement = place_window(app, window, card_h);
     ctl.open.store(true, Ordering::SeqCst);
     ctl.generation.fetch_add(1, Ordering::SeqCst);
+    *ctl.shown_at.lock().expect("shown lock") = Some(Instant::now());
     let _ = window.show();
     let _ = window.set_focus();
     crate::tray::set_highlighted(app, true);
@@ -406,7 +550,7 @@ fn watch_opening(app: &AppHandle) {
     // A pending "free the webview" (of a page built ahead, or of an opening called off) must not free this one.
     let generation = popover_ctl(app).generation.fetch_add(1, Ordering::SeqCst) + 1;
     later(app, OPENING_LIMIT, generation, |app| {
-        cancel_opening(app);
+        cancel_opening(app, Cause::Timeout);
     });
 }
 
@@ -425,36 +569,183 @@ fn later(app: &AppHandle, delay: Duration, generation: u64, f: impl FnOnce(&AppH
     });
 }
 
-/// An opening still waiting for its page is called off (a click elsewhere, the icon clicked again, too long): its
+/// An opening still waiting for its page is called off (the icon clicked again on macOS, too long, no webview): its
 /// window, on screen but transparent while the page loads (macOS), is hidden. The page, once drawn, waits hidden for
-/// the next click and is freed like a closed popover. False when no opening was waiting.
-fn cancel_opening(app: &AppHandle) -> bool {
+/// the next click and is released like a closed popover. False when no opening was waiting.
+fn cancel_opening(app: &AppHandle, cause: Cause) -> bool {
     let ctl = popover_ctl(app);
     if ctl.open.load(Ordering::SeqCst) || !ctl.want.swap(false, Ordering::SeqCst) {
         return false;
     }
     *ctl.hidden_at.lock().expect("hidden lock") = Some(Instant::now());
-    *ctl.trace.lock().expect("trace lock") = None;
+    trace_abort(app, cause.name());
     stay_awake(app, false);
     crate::tray::set_highlighted(app, false);
     if let Some(window) = app.get_webview_window(POPOVER) {
         let _ = window.hide();
     }
     let generation = ctl.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    free_later(app, generation, FREE_AFTER);
+    release_later(app, generation, Duration::ZERO);
     true
 }
 
-/// Frees the popover's webview after `after`, unless it was opened (or closed again) meanwhile.
-fn free_later(app: &AppHandle, generation: u64, after: Duration) {
-    later(app, after, generation, |app| {
-        if let Some(window) = app.get_webview_window(POPOVER) {
-            if !window.is_visible().unwrap_or(true) {
-                popover_ctl(app).ready.store(false, Ordering::SeqCst);
-                let _ = window.destroy();
-            }
+/// The webview of the hidden popover, `elapsed` after its hiding: parked a few seconds later (Windows), freed a minute
+/// later (macOS), unless it was opened (or closed again) meanwhile.
+fn release_later(app: &AppHandle, generation: u64, elapsed: Duration) {
+    let after = if keep_webview() { PARK_AFTER } else { FREE_AFTER };
+    later(app, after.saturating_sub(elapsed), generation, |app| {
+        release(app, "rest")
+    });
+}
+
+/// Releases the hidden popover's webview: parked when it holds a drawn page and the platform keeps it (Windows), freed
+/// otherwise. Nothing while it is on screen.
+fn release(app: &AppHandle, reason: &str) {
+    let Some(window) = app.get_webview_window(POPOVER) else {
+        return;
+    };
+    if window.is_visible().unwrap_or(true) {
+        return;
+    }
+    let ctl = popover_ctl(app);
+    if keep_webview() && ctl.ready.load(Ordering::SeqCst) {
+        park(app, &window);
+    } else {
+        free(app, &window, reason);
+    }
+}
+
+fn free(app: &AppHandle, window: &WebviewWindow, reason: &str) {
+    let ctl = popover_ctl(app);
+    ctl.ready.store(false, Ordering::SeqCst);
+    ctl.parked.store(false, Ordering::SeqCst);
+    let _ = window.destroy();
+    history::record(app, json!({"kind": "freed", "reason": reason}));
+}
+
+/// Windows: the hidden webview stops drawing, gets a low memory target and is suspended (its page's timers and
+/// scripts stop). A failed process of the webview later frees it, so that the next click builds a sound one.
+#[cfg(windows)]
+fn park(app: &AppHandle, window: &WebviewWindow) {
+    let ctl = popover_ctl(app);
+    if ctl.parked.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let watch = !ctl.watched.swap(true, Ordering::SeqCst);
+    let handle = app.clone();
+    let started = Instant::now();
+    let sent = window.with_webview(move |pw| {
+        let on_failed = watch.then(|| {
+            let handle = handle.clone();
+            Box::new(move || process_failed(&handle)) as Box<dyn FnMut()>
+        });
+        let done_handle = handle.clone();
+        let done = Box::new(move |result: windows::core::Result<bool>| {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let entry = match result {
+                Ok(suspended) => json!({"kind": "parked", "suspended": suspended, "ms": ms}),
+                Err(e) => json!({"kind": "parked", "suspended": false, "error": e.to_string(), "ms": ms}),
+            };
+            history::record(&done_handle, entry);
+        });
+        // SAFETY: COM calls on the webview's own controller, on the main thread that created it.
+        if let Err(e) = unsafe { webview2::park(&pw, on_failed, done) } {
+            history::record(
+                &handle,
+                json!({"kind": "parked", "suspended": false, "error": e.to_string()}),
+            );
         }
     });
+    if sent.is_err() {
+        ctl.parked.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(windows))]
+fn park(app: &AppHandle, window: &WebviewWindow) {
+    free(app, window, "rest");
+}
+
+/// Windows: a process of the popover's webview failed (crash, killed, runtime update): the page is gone. Hidden, it is
+/// freed at once; on screen, it is marked so that it is freed once closed.
+#[cfg(windows)]
+fn process_failed(app: &AppHandle) {
+    let ctl = popover_ctl(app);
+    ctl.ready.store(false, Ordering::SeqCst);
+    ctl.parked.store(false, Ordering::SeqCst);
+    history::record(
+        app,
+        json!({"kind": "process-failed", "open": ctl.open.load(Ordering::SeqCst)}),
+    );
+    if !ctl.open.load(Ordering::SeqCst) && !ctl.want.load(Ordering::SeqCst) {
+        if let Some(window) = app.get_webview_window(POPOVER) {
+            let _ = window.destroy();
+        }
+    }
+}
+
+/// Windows: WebView2's suspension of the hidden popover (`ICoreWebView2_3::TrySuspend`, memory target of
+/// `ICoreWebView2_19`) and its resumption.
+#[cfg(windows)]
+mod webview2 {
+    use tauri::webview::PlatformWebview;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use webview2_com::{ProcessFailedEventHandler, TrySuspendCompletedHandler};
+    use windows::core::{Interface, Result, BOOL};
+
+    /// Invisible (it stops drawing), low memory target, then suspended; `done` gets whether it was suspended.
+    /// `on_failed`, when given, runs each time a process of the webview fails.
+    ///
+    /// # Safety
+    /// Called on the main thread, with the webview of a live window.
+    pub unsafe fn park(
+        pw: &PlatformWebview,
+        on_failed: Option<Box<dyn FnMut()>>,
+        done: Box<dyn FnOnce(Result<bool>)>,
+    ) -> Result<()> {
+        let controller = pw.controller();
+        controller.SetIsVisible(false)?;
+        let core = controller.CoreWebView2()?;
+        if let Some(mut on_failed) = on_failed {
+            let mut token = 0i64;
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                on_failed();
+                Ok(())
+            }));
+            core.add_ProcessFailed(&handler, &mut token)?;
+        }
+        // Older runtimes have no memory target: the suspension alone.
+        if let Ok(level) = core.cast::<ICoreWebView2_19>() {
+            level.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)?;
+        }
+        let handler = TrySuspendCompletedHandler::create(Box::new(move |status, suspended| {
+            done(status.map(|()| suspended));
+            Ok(())
+        }));
+        core.cast::<ICoreWebView2_3>()?.TrySuspend(&handler)
+    }
+
+    /// Back to the normal memory target, resumed, visible.
+    ///
+    /// # Safety
+    /// Called on the main thread, with the webview of a live window.
+    pub unsafe fn resume(pw: &PlatformWebview) -> Result<()> {
+        let controller = pw.controller();
+        let core = controller.CoreWebView2()?;
+        if let Ok(level) = core.cast::<ICoreWebView2_19>() {
+            level.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)?;
+        }
+        let suspendable = core.cast::<ICoreWebView2_3>()?;
+        let mut suspended = BOOL(0);
+        suspendable.IsSuspended(&mut suspended)?;
+        if suspended.as_bool() {
+            suspendable.Resume()?;
+        }
+        controller.SetIsVisible(true)
+    }
 }
 
 /// Opens the popover (from the icon, the shortcut, a second launch, the notification).
@@ -467,13 +758,20 @@ pub fn show_popover(app: &AppHandle) {
             return;
         }
     }
+    // An opening already under way (its page loading, its webview resuming) goes on.
+    if ctl.want.load(Ordering::SeqCst) && app.get_webview_window(POPOVER).is_some() {
+        trace_step(app, "click-again");
+        return;
+    }
     // The icon answers the click at once, even while a freed page is rebuilt.
     crate::tray::set_highlighted(app, true);
     match app.get_webview_window(POPOVER) {
         Some(window) if ctl.ready.load(Ordering::SeqCst) => {
             trace_begin(app, false);
-            // Warm: the page is drawn (its content faded out at the last closing): show it, then replay the opening.
-            if let Some(placement) = place_and_show(app, &window) {
+            if ctl.parked.load(Ordering::SeqCst) {
+                resume_and_show(app, &window);
+            } else if let Some(placement) = place_and_show(app, &window) {
+                // Warm: the page is drawn (its content faded out at the last closing): show it, replay the opening.
                 let _ = window.emit_to(POPOVER, "popover-open", &placement);
             }
         }
@@ -493,11 +791,7 @@ pub fn show_popover(app: &AppHandle) {
         }
         None => {
             trace_begin(app, true);
-            ctl.want.store(true, Ordering::SeqCst);
-            watch_opening(app);
-            if build_popover(app).is_err() {
-                cancel_opening(app);
-            }
+            open_cold(app);
         }
     }
     // The list is refreshed at each opening (contract: on open and every 5 min), beside the opening.
@@ -509,6 +803,85 @@ pub fn show_popover(app: &AppHandle) {
     if stale {
         core::refresh_soon(app);
     }
+}
+
+/// No webview (freed, never built, or failed): built for this opening, shown by `popover_ready`.
+fn open_cold(app: &AppHandle) {
+    let ctl = popover_ctl(app);
+    ctl.want.store(true, Ordering::SeqCst);
+    watch_opening(app);
+    if build_popover(app).is_err() {
+        cancel_opening(app, Cause::BuildFailed);
+    }
+}
+
+/// Windows: the parked webview is resumed, given the current state, then shown and its opening played. When it cannot
+/// be resumed (a process died without telling), it is freed and the opening goes on cold.
+fn resume_and_show(app: &AppHandle, window: &WebviewWindow) {
+    let ctl = popover_ctl(app);
+    ctl.want.store(true, Ordering::SeqCst);
+    watch_opening(app);
+    trace_step(app, "resume");
+    let handle = app.clone();
+    let shown = window.clone();
+    let sent = window.with_webview(move |pw| {
+        let ctl = popover_ctl(&handle);
+        #[cfg(windows)]
+        // SAFETY: COM calls on the webview's own controller, on the main thread that created it.
+        let resumed = unsafe { webview2::resume(&pw) };
+        #[cfg(not(windows))]
+        let resumed: Result<(), String> = {
+            let _ = pw;
+            Ok(())
+        };
+        ctl.parked.store(false, Ordering::SeqCst);
+        match resumed {
+            Ok(()) => {
+                trace_step(&handle, "resumed");
+                // Called off meanwhile (too long): it stays hidden, parked again later.
+                if !ctl.want.swap(false, Ordering::SeqCst) {
+                    return;
+                }
+                // The state pushed while it was parked did not reach the page: it gets it now, before the opening.
+                let _ = shown.emit_to(POPOVER, "state", core::state(&handle).snapshot());
+                if let Some(placement) = place_and_show(&handle, &shown) {
+                    let _ = shown.emit_to(POPOVER, "popover-open", &placement);
+                }
+            }
+            Err(e) => {
+                trace_step(&handle, "resume-failed");
+                history::record(&handle, json!({"kind": "resume-failed", "error": e.to_string()}));
+                rebuild(&handle, &shown);
+            }
+        }
+    });
+    if sent.is_err() {
+        ctl.parked.store(false, Ordering::SeqCst);
+        rebuild(app, window);
+    }
+}
+
+/// The webview of an opening under way is unusable: freed, then built again once its label is free.
+fn rebuild(app: &AppHandle, window: &WebviewWindow) {
+    trace_cold(app);
+    let ctl = popover_ctl(app);
+    ctl.ready.store(false, Ordering::SeqCst);
+    let _ = window.destroy();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while handle.get_webview_window(POPOVER).is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let main = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let ctl = popover_ctl(&main);
+            let wanted = ctl.want.load(Ordering::SeqCst) && main.get_webview_window(POPOVER).is_none();
+            if wanted && build_popover(&main).is_err() {
+                cancel_opening(&main, Cause::BuildFailed);
+            }
+        });
+    });
 }
 
 /// The page of the popover has drawn (its card is `card_h` points high): show it where it belongs. The page plays
@@ -531,7 +904,7 @@ pub fn popover_ready(app: &AppHandle, card_h: Option<f64>, marks: Vec<(String, f
     }
     let Some(window) = app.get_webview_window(POPOVER) else {
         // The window went away meanwhile: the opening ends here.
-        *ctl.trace.lock().expect("trace lock") = None;
+        trace_abort(app, "window-gone");
         stay_awake(app, false);
         crate::tray::set_highlighted(app, false);
         return None;
@@ -561,38 +934,59 @@ pub fn toggle_popover(app: &AppHandle, anchor: Option<Rect>) {
     if anchor.is_some() {
         *ctl.anchor.lock().expect("anchor lock") = anchor;
     }
-    // Open, or opening (its page still loading): a click on the icon closes it, or calls it off.
-    if ctl.open.load(Ordering::SeqCst) || ctl.want.load(Ordering::SeqCst) {
-        hide_popover(app);
-        return;
-    }
     let just_hidden = ctl
         .hidden_at
         .lock()
         .ok()
         .and_then(|t| *t)
         .is_some_and(|t| t.elapsed() < REOPEN_GUARD);
-    if !just_hidden {
-        show_popover(app);
+    let action = click_action(
+        ctl.open.load(Ordering::SeqCst),
+        ctl.want.load(Ordering::SeqCst),
+        early_show(),
+        just_hidden,
+    );
+    match action {
+        ClickAction::Open => show_popover(app),
+        ClickAction::Close => close_popover(app, Cause::Icon),
+        ClickAction::CancelOpening => {
+            cancel_opening(app, Cause::Icon);
+        }
+        ClickAction::KeepOpening => trace_step(app, "click-again"),
+        ClickAction::Ignore => {}
     }
 }
 
-/// Closes the popover: the page plays the closing, the window is hidden right after, and its webview is freed a
-/// minute later if it was not reopened meanwhile.
+/// Closes the popover as the page asks (Escape, a click beside the card).
 pub fn hide_popover(app: &AppHandle) {
+    close_popover(app, Cause::Page);
+}
+
+/// Closes the popover: the page plays the closing, the window is hidden right after, and its webview is released
+/// later if it was not reopened meanwhile. Not on screen yet: the opening is called off.
+pub fn close_popover(app: &AppHandle, cause: Cause) {
     if matches!(mode(app), Mode::Demo { .. }) {
         return;
     }
     let ctl = popover_ctl(app);
     if !ctl.open.swap(false, Ordering::SeqCst) {
-        // Not on screen yet: the opening waiting for its page is called off.
-        cancel_opening(app);
+        cancel_opening(app, cause);
         return;
     }
     let Some(window) = app.get_webview_window(POPOVER) else {
         return;
     };
     *ctl.hidden_at.lock().expect("hidden lock") = Some(Instant::now());
+    let open_ms = ctl
+        .shown_at
+        .lock()
+        .expect("shown lock")
+        .take()
+        .map(|t| t.elapsed().as_secs_f64() * 1000.0);
+    history::record(
+        app,
+        json!({"kind": "closed", "cause": cause.name(), "open_ms": open_ms}),
+    );
     crate::tray::set_highlighted(app, false);
     let _ = window.emit_to(POPOVER, "popover-close", ());
     let generation = ctl.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -600,13 +994,23 @@ pub fn hide_popover(app: &AppHandle) {
         if let Some(window) = app.get_webview_window(POPOVER) {
             let _ = window.hide();
         }
-        free_later(app, generation, FREE_AFTER.saturating_sub(CLOSE_ANIMATION));
+        release_later(app, generation, CLOSE_ANIMATION);
     });
 }
 
-/// A click outside the popover takes the focus from it: it closes, like a native popover.
-pub fn popover_lost_focus(app: &AppHandle) {
-    hide_popover(app);
+/// The popover's window gained or lost the focus. A click outside the popover on screen takes the focus from it: it
+/// closes, like a native popover. Any other focus change (while an opening waits, while hidden) changes nothing.
+pub fn popover_focus(app: &AppHandle, focused: bool) {
+    let ctl = popover_ctl(app);
+    let (open, opening) = (ctl.open.load(Ordering::SeqCst), ctl.want.load(Ordering::SeqCst));
+    if focused {
+        trace_step(app, "focus");
+        return;
+    }
+    match blur_action(open, opening) {
+        BlurAction::Close => close_popover(app, Cause::FocusLost),
+        BlurAction::Ignore => trace_step(app, "blur-ignored"),
+    }
 }
 
 /// Benchmark of the cold opening (`CLAUDE_SWITCHER_POPOVER_BENCH=<file.json>` with `--demo list`): the webview is
@@ -635,6 +1039,7 @@ pub fn bench_cold_openings(app: AppHandle, file: std::path::PathBuf, runs: usize
                 }
                 let ctl = popover_ctl(&handle);
                 ctl.ready.store(false, Ordering::SeqCst);
+                ctl.parked.store(false, Ordering::SeqCst);
                 ctl.open.store(false, Ordering::SeqCst);
                 ctl.want.store(false, Ordering::SeqCst);
                 ctl.generation.fetch_add(1, Ordering::SeqCst);
@@ -805,6 +1210,32 @@ mod tests {
         assert_eq!(p.h, (498.0 + 2.0 * MARGIN) as u32);
         // Card bottom 4 points above the work area's bottom (the taskbar).
         assert_eq!(f64::from(p.y) + MARGIN + 498.0, 1032.0 - 4.0);
+    }
+
+    /// The lost click of 0.1.10: an opening waits for its page (cold webview) and the popover's window reports a focus
+    /// loss the person did not cause. The opening must go on.
+    #[test]
+    fn a_focus_loss_during_an_opening_does_not_call_it_off() {
+        assert_eq!(blur_action(false, true), BlurAction::Ignore);
+    }
+
+    #[test]
+    fn a_focus_loss_closes_the_popover_on_screen_only() {
+        assert_eq!(blur_action(true, false), BlurAction::Close);
+        assert_eq!(blur_action(false, false), BlurAction::Ignore);
+    }
+
+    #[test]
+    fn clicks_on_the_icon() {
+        // Closed: opens; open: closes; closed an instant ago by this very click (it took the focus): stays closed.
+        assert_eq!(click_action(false, false, false, false), ClickAction::Open);
+        assert_eq!(click_action(true, false, false, false), ClickAction::Close);
+        assert_eq!(click_action(false, false, false, true), ClickAction::Ignore);
+        // An opening under way: nothing on screen yet (Windows), a second click does not call it off.
+        assert_eq!(click_action(false, true, false, false), ClickAction::KeepOpening);
+        assert_eq!(click_action(false, true, false, true), ClickAction::KeepOpening);
+        // Its transparent window on screen (macOS): a second click calls it off, as before.
+        assert_eq!(click_action(false, true, true, false), ClickAction::CancelOpening);
     }
 
     #[test]

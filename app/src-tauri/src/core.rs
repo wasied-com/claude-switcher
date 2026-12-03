@@ -109,10 +109,13 @@ pub fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
     app.state::<AppState>()
 }
 
-/// Pushes the current state to the popover and the tray icon.
+/// Pushes the current state to the popover and the tray icon. A parked popover (Windows) is not woken up for it: it
+/// gets the state when it is resumed, right before its opening.
 pub fn publish(app: &AppHandle) {
     let snap = state(app).snapshot();
-    let _ = app.emit("state", &snap);
+    if !crate::ui::is_parked(app) {
+        let _ = app.emit("state", &snap);
+    }
     tray::update(app, &snap);
 }
 

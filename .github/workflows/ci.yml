@@ -149,4 +149,44 @@ jobs:
             out/
             app/src-tauri/Cargo.lock
             app/src-tauri/target/release/claude-switcher
+            app/src-tauri/target/release/claude-switcher.exe
+          if-no-files-found: warn
+
+  # Windows, the built app clicked for real on its tray icon (tools/measure/tray-click-win.ps1): a lost click, the delay
+  # from the click to the popover after rests of 65 s and 10 min, the closing by a click elsewhere, then the idle cost
+  # of the app and its webview processes. Once with the webview kept and parked (the default), once freed after 60 s
+  # (the way of 0.1.10), side by side.
+  popover-windows:
+    name: popover clicks (Windows, keep=${{ matrix.keep }})
+    needs: client
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        keep: ["1", "0"]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Wider screen
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: parity-Windows
+          path: built
+
+      - name: Real clicks on the tray icon, rests of 65 s and 10 min, then idle cost
+        shell: pwsh
+        run: ./app/tools/measure/tray-click-win.ps1 -App built/app/src-tauri/target/release/claude-switcher.exe -Keep ${{ matrix.keep }} -Gaps 65,3,65,65,600 -Out out/tray-click-keep${{ matrix.keep }}.json -Strict
+
+      - name: Upload the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tray-click-keep${{ matrix.keep }}
+          path: out/
           if-no-files-found: warn
