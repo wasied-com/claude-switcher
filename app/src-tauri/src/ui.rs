@@ -222,6 +222,8 @@ pub struct Popover {
     parked: AtomicBool,
     /// Windows: a handler watches the processes of the current webview (a failed one frees it).
     watched: AtomicBool,
+    /// Bumped at each build of the webview: a handler of an older webview changes nothing.
+    built: AtomicU64,
     /// Height of the card as the page last reported it (it grows with the list).
     card_h: Mutex<Option<f64>>,
     /// The opening being traced: its click and its steps.
@@ -437,6 +439,7 @@ fn build_popover(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     ctl.ready.store(false, Ordering::SeqCst);
     ctl.parked.store(false, Ordering::SeqCst);
     ctl.watched.store(false, Ordering::SeqCst);
+    ctl.built.fetch_add(1, Ordering::SeqCst);
     let card_h = ctl.card_h.lock().expect("card lock").unwrap_or(CARD_MIN_H);
     let builder = WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App(url.into()))
         .title("Comptes Claude")
@@ -632,12 +635,13 @@ fn park(app: &AppHandle, window: &WebviewWindow) {
         return;
     }
     let watch = !ctl.watched.swap(true, Ordering::SeqCst);
+    let built = ctl.built.load(Ordering::SeqCst);
     let handle = app.clone();
     let started = Instant::now();
     let sent = window.with_webview(move |pw| {
         let on_failed = watch.then(|| {
             let handle = handle.clone();
-            Box::new(move || process_failed(&handle)) as Box<dyn FnMut()>
+            Box::new(move || process_failed(&handle, built)) as Box<dyn FnMut()>
         });
         let done_handle = handle.clone();
         let done = Box::new(move |result: windows::core::Result<bool>| {
@@ -667,10 +671,14 @@ fn park(app: &AppHandle, window: &WebviewWindow) {
 }
 
 /// Windows: a process of the popover's webview failed (crash, killed, runtime update): the page is gone. Hidden, it is
-/// freed at once; on screen, it is marked so that it is freed once closed.
+/// freed at once; on screen, it is marked so that it is freed once closed. `built`: the webview the handler watches
+/// (a later one is left alone).
 #[cfg(windows)]
-fn process_failed(app: &AppHandle) {
+fn process_failed(app: &AppHandle, built: u64) {
     let ctl = popover_ctl(app);
+    if ctl.built.load(Ordering::SeqCst) != built {
+        return;
+    }
     ctl.ready.store(false, Ordering::SeqCst);
     ctl.parked.store(false, Ordering::SeqCst);
     history::record(

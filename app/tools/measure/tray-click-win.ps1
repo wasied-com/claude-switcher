@@ -83,7 +83,9 @@ $f = New-Object System.Windows.Forms.Form
 $f.Text = "Foreground stand-in"; $f.StartPosition = "Manual"; $f.Left = 80; $f.Top = 80; $f.Width = 520; $f.Height = 420
 [System.Windows.Forms.Application]::Run($f)
 '@
-$standin = Start-Process pwsh -PassThru -ArgumentList "-NoProfile", "-Command", $standinScript
+$standinFile = Join-Path ([IO.Path]::GetTempPath()) "tray-click-standin.ps1"
+Set-Content -Path $standinFile -Value $standinScript -Encoding utf8
+$standin = Start-Process pwsh -PassThru -ArgumentList "-NoProfile", "-File", "`"$standinFile`""
 $deadline = (Get-Date).AddSeconds(30)
 while ([TrayBench]::Visible(0, "Foreground stand-in") -eq [IntPtr]::Zero) {
   if ((Get-Date) -gt $deadline) { throw "the stand-in window did not show up" }
